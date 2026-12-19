@@ -3,20 +3,22 @@ import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { BrandMark } from '../components/ui/BrandMark';
 import { Button } from '../components/ui/Button';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../api/auth.ts';
+import { useInbox } from '../api/customer.ts';
 
 export function ClientLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { isCustomerAuthenticated } = useAuth();
+  const { user, memberships } = useAuth();
+  const unread = useInbox({ page_size: 1 }).data?.unread_count ?? 0;
   const navigate = useNavigate();
 
   const navLinks = [
     { to: '/businesses', label: 'Explore' },
     { to: '/my-bookings', label: 'My Bookings' },
-    { to: '/queue/S-103', label: 'Live Queue' },
-    isCustomerAuthenticated
-      ? { to: '/profile', label: 'Profile' }
-      : { to: '/login', label: 'Sign In' },
+    { to: '/queue', label: 'Live Queue' },
+    ...(user ? [{ to: '/notifications', label: unread ? `Messages (${unread})` : 'Messages' }] : []),
+    ...(memberships.length > 0 ? [{ to: '/admin', label: 'Console' }] : []),
+    user ? { to: '/profile', label: 'Profile' } : { to: '/login', label: 'Sign In' },
   ];
 
   const linkClass = ({ isActive }) =>
@@ -121,7 +123,7 @@ export function ClientLayout() {
             <div>
               <h3 className="text-xs font-semibold text-slate-900 tracking-[0.02em] mb-3.5">Account & Tracking</h3>
               <ul className="space-y-2.5 text-sm text-slate-600">
-                <li><Link to="/queue/S-103" className="hover:text-[#0F172A] transition-colors">Track Live Queue</Link></li>
+                <li><Link to="/queue" className="hover:text-[#0F172A] transition-colors">Track Live Queue</Link></li>
                 <li><Link to="/login" className="hover:text-[#0F172A] transition-colors">Customer Sign In</Link></li>
                 <li><Link to="/register" className="hover:text-[#0F172A] transition-colors">Create Account</Link></li>
                 <li><Link to="/profile" className="hover:text-[#0F172A] transition-colors">Profile & Preferences</Link></li>
@@ -134,17 +136,17 @@ export function ClientLayout() {
                 Manage appointments, call tokens, and monitor team availability from the dedicated operations console.
               </p>
               <Link
-                to="/admin"
+                to="/register-business"
                 className="inline-flex items-center text-sm font-semibold text-[#1E3A8A] hover:text-[#172554] underline underline-offset-4 transition-colors"
               >
-                Open Admin Console
+                Register your business
               </Link>
             </div>
           </div>
 
           <div className="mt-12 pt-6 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-500">
-            <p>© {new Date().getFullYear()} NexTurn Pakistan. Interactive frontend demo using local state persistence.</p>
-            <p>All schedules and wait ranges are displayed in Pakistan Standard Time (PKT, UTC+5).</p>
+            <p>© {new Date().getFullYear()} NexTurn</p>
+            <p>Times are shown in the time zone of each business. Waiting times are estimates.</p>
           </div>
         </div>
       </footer>

@@ -33,6 +33,10 @@ const ICON_MAP = {
   skipped: AlertTriangle,
   no_show: MinusCircle,
   idle: MinusCircle,
+  not_started: MinusCircle,
+  closed: MinusCircle,
+  open: PlayCircle,
+  rejected: XCircle,
   inactive: MinusCircle,
 };
 
@@ -40,7 +44,7 @@ const ICON_MAP = {
  * Clean unboxed semantic status indicator (text + icon, zero pill clutter).
  */
 export function StatusText({ status, label, tone = 'slate', className = '' }) {
-  const Icon = ICON_MAP[status] || Clock;
+  const Icon = ICON_MAP[String(status || '').toLowerCase()] || Clock;
   const displayLabel = label || String(status || '').replace(/_/g, ' ');
   return (
     <span

@@ -30,7 +30,7 @@ export function ToastProvider({ children }) {
     <ToastContext.Provider value={{ addToast, removeToast }}>
       {children}
       <Toaster
-        position="bottom-right"
+        position="top-center"
         richColors
         closeButton
         visibleToasts={4}

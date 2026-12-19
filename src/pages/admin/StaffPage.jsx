@@ -1,210 +1,160 @@
-import { useState, useMemo } from 'react';
-import { Plus, Trash2, Edit3 } from 'lucide-react';
-import { useNexTurn } from '../../context/NexTurnContext';
+import { useState } from 'react';
+import { Edit3, Plus, Trash2 } from 'lucide-react';
+import { rows } from '../../api/customer.ts';
+import { errorText, fieldErrors } from '../../api/errors.ts';
+import { useManage, useManageAction, useWorkspace } from '../../api/workspace.ts';
 import { useToast } from '../../context/ToastContext';
+import { CheckList } from '../../components/admin/CheckList';
+import { WeekEditor } from '../../components/admin/WeekEditor';
+import { QueryState } from '../../components/feedback/ApiFeedback';
 import { Button } from '../../components/ui/Button';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
-import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { StatusText } from '../../components/ui/StatusText';
-import { PK_PHONE_HINT } from '../../utils/constants';
-import { getInitials, formatShift12h, isValidPakistanPhone, formatPakistanPhone } from '../../utils/formatters';
+import { formatShifts, getInitials } from '../../utils/formatters';
+
+const ALL = { params: { page_size: 100 } };
+const WEEK = [0, 1, 2, 3, 4].map((weekday) => ({ weekday, starts_at: '09:00', ends_at: '17:00' }));
 
 export function StaffPage() {
-  const { state, activeBusinessId, saveStaffMember, deleteStaffMember } = useNexTurn();
+  const { isOwner } = useWorkspace();
   const { addToast } = useToast();
-
-  const [modalOpen, setModalOpen] = useState(false);
+  const staff = useManage('professionals/', ALL);
+  const services = rows(useManage('services/', ALL).data);
+  const remove = useManageAction();
+  const [editing, setEditing] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
-  const [form, setForm] = useState({ name: '', role: '', email: '', phone: '', shift: '9:00 AM – 5:00 PM', serviceIds: [], available: true });
-
-  const bizStaff = useMemo(
-    () => state.staff.filter((s) => s.businessId === activeBusinessId),
-    [state.staff, activeBusinessId]
-  );
-  const bizServices = useMemo(
-    () => state.services.filter((s) => s.businessId === activeBusinessId),
-    [state.services, activeBusinessId]
-  );
-
-  const openAdd = () => {
-    setForm({ name: '', role: '', email: '', phone: '', shift: '9:00 AM – 5:00 PM', serviceIds: [], available: true });
-    setModalOpen(true);
-  };
-
-  const openEdit = (member) => {
-    setForm({ ...member, serviceIds: member.serviceIds || [] });
-    setModalOpen(true);
-  };
-
-  const toggleService = (serviceId) => {
-    setForm((prev) => ({
-      ...prev,
-      serviceIds: prev.serviceIds.includes(serviceId)
-        ? prev.serviceIds.filter((id) => id !== serviceId)
-        : [...prev.serviceIds, serviceId],
-    }));
-  };
-
-  const handleSave = (e) => {
-    e.preventDefault();
-    if (!form.name.trim() || !form.role.trim()) {
-      addToast({ title: 'Name and role are required', tone: 'error' });
-      return;
-    }
-    if (form.phone.trim() && !isValidPakistanPhone(form.phone, { allowLandline: true })) {
-      addToast({ title: 'Enter a valid Pakistani phone number', description: PK_PHONE_HINT, tone: 'error' });
-      return;
-    }
-    saveStaffMember({
-      ...form,
-      phone: form.phone.trim() ? formatPakistanPhone(form.phone) : '',
-      shift: formatShift12h(form.shift),
-      businessId: activeBusinessId,
-    });
-    addToast({ title: form.id ? 'Staff member updated' : 'Staff member added', tone: 'success' });
-    setModalOpen(false);
-  };
+  const nameOf = (id) => services.find((item) => item.id === id)?.name;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Staff</h1>
-          <p className="mt-1 text-sm text-slate-600">Manage roles, shifts, service assignments, and daily availability.</p>
+          <p className="mt-1 text-sm text-slate-600">Who customers can book, with their services and working hours.</p>
         </div>
-        <Button onClick={openAdd}>
-          <Plus className="h-4 w-4" />
-          Add staff member
-        </Button>
+        {isOwner && <Button onClick={() => setEditing({})}><Plus className="h-4 w-4" /> Add staff member</Button>}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-        {bizStaff.map((member) => {
-          const assignedNames = (member.serviceIds || [])
-            .map((id) => bizServices.find((s) => s.id === id)?.name)
-            .filter(Boolean);
-          return (
-            <div key={member.id} className="rounded-2xl bg-white border border-slate-200 p-5 flex flex-col justify-between gap-4">
-              <div>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="h-11 w-11 rounded-xl bg-[#0F172A] text-white text-sm font-semibold flex items-center justify-center shrink-0">
-                      {getInitials(member.name)}
+      <QueryState query={staff}>
+        {(data) =>
+          rows(data).length === 0 ? (
+            <div className="rounded-2xl bg-white border border-slate-200"><EmptyState title="No staff yet" description="Add the people who serve customers. Each one gets their own line in the queue." /></div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              {rows(data).map((person) => (
+                <div key={person.id} className="rounded-2xl bg-white border border-slate-200 p-5 flex flex-col justify-between gap-4">
+                  <div className="space-y-3 text-xs">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="h-11 w-11 rounded-xl bg-[#0F172A] text-white text-sm font-semibold flex items-center justify-center shrink-0">{getInitials(person.display_name)}</span>
+                        <div className="min-w-0">
+                          <h2 className="text-base font-semibold text-slate-900 truncate">{person.display_name}</h2>
+                          <p className="text-slate-500 truncate">{person.title}</p>
+                        </div>
+                      </div>
+                      <StatusText status={person.is_active ? 'active' : 'idle'} label={person.is_active ? 'Active' : 'Hidden'} tone={person.is_active ? 'emerald' : 'slate'} />
                     </div>
-                    <div className="min-w-0">
-                      <h2 className="text-base font-semibold text-slate-900 truncate">{member.name}</h2>
-                      <p className="text-xs text-slate-500 truncate">{member.role}</p>
-                    </div>
+                    <p className="text-slate-600"><span className="font-medium text-slate-800">Hours: </span>{formatShifts(person.shifts) || 'Not set, so nobody can book'}</p>
+                    <p className="text-slate-600"><span className="font-medium text-slate-800">Services: </span>{person.service_ids.map(nameOf).filter(Boolean).join(' · ') || 'None'}</p>
+                    <p className="text-slate-600"><span className="font-medium text-slate-800">Login: </span>{person.login_email ?? 'None'}</p>
                   </div>
-                  <StatusText
-                    status={member.available ? 'active' : 'idle'}
-                    label={member.available ? 'On duty' : 'Off duty'}
-                    tone={member.available ? 'emerald' : 'slate'}
-                  />
+                  {isOwner && (
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-1">
+                      <Button size="sm" variant="secondary" onClick={() => setEditing(person)}><Edit3 className="h-3.5 w-3.5" /> Edit</Button>
+                      <Button size="icon" variant="ghost" aria-label={`Remove ${person.display_name}`} onClick={() => setDeleteTarget(person)}><Trash2 className="h-4 w-4 text-rose-600" /></Button>
+                    </div>
+                  )}
                 </div>
-
-                <dl className="mt-4 pt-4 border-t border-slate-100 space-y-2 text-xs">
-                  <div className="flex justify-between"><dt className="text-slate-500">Shift (PKT)</dt><dd className="font-medium text-slate-800 tabular-nums">{formatShift12h(member.shift)}</dd></div>
-                  <div className="flex justify-between"><dt className="text-slate-500">Completed today</dt><dd className="font-medium text-slate-800 tabular-nums">{member.completedToday || 0}</dd></div>
-                  <div className="flex justify-between"><dt className="text-slate-500">Avg. duration</dt><dd className="font-medium text-slate-800 tabular-nums">{member.avgDurationMin || 25} min</dd></div>
-                  <div className="flex justify-between"><dt className="text-slate-500">Rating</dt><dd className="font-medium text-slate-800 tabular-nums">{(member.avgRating || 4.8).toFixed(1)} / 5.0</dd></div>
-                </dl>
-
-                <p className="mt-3 text-xs text-slate-500">
-                  <span className="font-medium text-slate-700">Services: </span>
-                  {assignedNames.length > 0 ? assignedNames.join(' · ') : 'None assigned'}
-                </p>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    saveStaffMember({ ...member, available: !member.available });
-                    addToast({
-                      title: `${member.name} marked ${member.available ? 'off duty' : 'on duty'}`,
-                      tone: 'info',
-                    });
-                  }}
-                >
-                  {member.available ? 'Set off duty' : 'Set on duty'}
-                </Button>
-                <div className="flex items-center gap-1">
-                  <Button size="icon" variant="ghost" aria-label={`Edit ${member.name}`} onClick={() => openEdit(member)}>
-                    <Edit3 className="h-4 w-4 text-slate-600" />
-                  </Button>
-                  <Button size="icon" variant="ghost" aria-label={`Remove ${member.name}`} onClick={() => setDeleteTarget(member)}>
-                    <Trash2 className="h-4 w-4 text-rose-600" />
-                  </Button>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <Modal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={form.id ? 'Edit staff member' : 'Add staff member'}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button onClick={handleSave}>Save staff member</Button>
-          </>
-        }
-      >
-        <form onSubmit={handleSave} className="space-y-4">
-          <Input label="Full name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          <Input label="Role / title" required value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} />
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Input label="Email" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-            <Input
-              label="Mobile (+92)"
-              type="tel"
-              inputMode="tel"
-              placeholder="+92 300 1234567"
-              hint={PK_PHONE_HINT}
-              value={form.phone}
-              onChange={(e) => setForm({ ...form, phone: e.target.value })}
-            />
-          </div>
-          <Input label="Shift hours (e.g. 9:00 AM – 5:00 PM PKT)" value={form.shift} onChange={(e) => setForm({ ...form, shift: e.target.value })} />
-          <div>
-            <p className="text-sm font-medium text-slate-800 mb-2">Assigned services</p>
-            <div className="space-y-2">
-              {bizServices.map((svc) => (
-                <label key={svc.id} className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.serviceIds.includes(svc.id)}
-                    onChange={() => toggleService(svc.id)}
-                    className="h-4 w-4 accent-[#1E3A8A]"
-                  />
-                  <span>{svc.name}</span>
-                </label>
               ))}
             </div>
-          </div>
-        </form>
-      </Modal>
+          )
+        }
+      </QueryState>
 
+      {editing && <StaffModal person={editing} services={services} onClose={() => setEditing(null)} />}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
         title="Remove staff member?"
-        message={deleteTarget ? `Remove ${deleteTarget.name} from this location?` : ''}
+        message={`${deleteTarget?.display_name} is deleted. Somebody who already has visits cannot be deleted: edit them and switch off “Can be booked”.`}
         confirmLabel="Remove"
-        variant="danger"
-        onConfirm={() => {
-          if (deleteTarget) {
-            deleteStaffMember(deleteTarget.id);
-            addToast({ title: `Removed ${deleteTarget.name}`, tone: 'info' });
-          }
+        onConfirm={async () => {
+          await remove.mutateAsync({ method: 'delete', path: `professionals/${deleteTarget.id}/` });
+          addToast({ title: 'Staff member removed', tone: 'info' });
         }}
       />
     </div>
+  );
+}
+
+function StaffModal({ person, services, onClose }) {
+  const { addToast } = useToast();
+  const [form, setForm] = useState({
+    display_name: person.display_name ?? '',
+    title: person.title ?? '',
+    is_active: person.is_active ?? true,
+    service_ids: person.service_ids ?? [],
+    shifts: person.shifts ?? WEEK,
+  });
+  const save = useManageAction({ inline: true });
+  const errors = fieldErrors(save.error);
+  const set = (changes) => setForm({ ...form, ...changes });
+  // This form shows one shift per day. Split days stay as they are until somebody resets them.
+  const split = new Set(form.shifts.map((row) => row.weekday)).size !== form.shifts.length;
+
+  const submit = (event) => {
+    event.preventDefault();
+    const { shifts, ...rest } = form;
+    save.mutate(
+      {
+        method: person.id ? 'patch' : 'post',
+        path: person.id ? `professionals/${person.id}/` : 'professionals/',
+        body: split ? rest : { ...rest, shifts },
+      },
+      { onSuccess: () => { addToast({ title: 'Staff member saved', tone: 'success' }); onClose(); } }
+    );
+  };
+
+  return (
+    <Modal
+      open
+      size="lg"
+      onClose={onClose}
+      title={person.id ? `Edit ${person.display_name}` : 'Add staff member'}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button type="submit" form="staff-form" loading={save.isPending}>Save</Button>
+        </>
+      }
+    >
+      <form id="staff-form" onSubmit={submit} className="space-y-5">
+        <div className="grid sm:grid-cols-2 gap-4">
+          <Input label="Name" required value={form.display_name} onChange={(e) => set({ display_name: e.target.value })} error={errors.display_name} />
+          <Input label="Title" placeholder="e.g. Senior stylist" value={form.title} onChange={(e) => set({ title: e.target.value })} error={errors.title} />
+        </div>
+        <label className="flex items-center gap-2 text-sm text-slate-700">
+          <input type="checkbox" checked={form.is_active} onChange={(e) => set({ is_active: e.target.checked })} className="h-4 w-4 accent-[#1E3A8A]" />
+          Can be booked
+        </label>
+        <CheckList label="Services" items={services} value={form.service_ids} onChange={(service_ids) => set({ service_ids })} empty="Add services first." />
+        <div>
+          <p className="text-sm font-medium text-slate-800">Working hours</p>
+          {split ? (
+            <p className="mt-2 text-sm text-slate-600">
+              {formatShifts(form.shifts)}. This person works more than one shift on some days.{' '}
+              <button type="button" className="font-medium text-[#1E3A8A] hover:underline" onClick={() => set({ shifts: WEEK })}>Replace with one shift per day</button>
+            </p>
+          ) : (
+            <WeekEditor value={form.shifts} onChange={(shifts) => set({ shifts })} start="starts_at" end="ends_at" offLabel="Day off" />
+          )}
+        </div>
+        {save.isError && <p role="alert" className="text-sm text-rose-600">{errorText(save.error)}</p>}
+        <p className="text-xs text-slate-500">To give this person a login, use Team &amp; Logins.</p>
+      </form>
+    </Modal>
   );
 }

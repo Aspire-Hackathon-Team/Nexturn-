@@ -1,41 +1,36 @@
-import { useState, useMemo, useEffect } from 'react';
-import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { useState } from 'react';
+import { useParams, useSearchParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { ArrowLeft, Check, Calendar, Clock, User } from 'lucide-react';
-import { useNexTurn } from '../../context/NexTurnContext';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../api/auth.ts';
+import { useBook, useBusiness } from '../../api/customer.ts';
+import { toApiError } from '../../api/errors.ts';
 import { useToast } from '../../context/ToastContext';
-import { getAvailableTimeSlots } from '../../services/bookingService';
+import { QueryState } from '../../components/feedback/ApiFeedback';
+import { SlotPicker } from '../../components/shared/SlotPicker';
 import { Button } from '../../components/ui/Button';
 import { Input, Textarea } from '../../components/ui/Input';
-import { EmptyState } from '../../components/ui/EmptyState';
 import {
-  formatCurrency,
+  formatMoney,
+  formatDate,
+  formatDateTime,
   formatDuration,
-  formatDisplayDate,
-  formatDayMonth,
-  formatWeekdayShort,
-  formatTime12h,
-  formatShift12h,
-  getTodayISO,
-  addDaysISO,
+  formatShifts,
   getInitials,
   isValidPakistanPhone,
   formatPakistanPhone,
+  todayIn,
 } from '../../utils/formatters';
-import { TIMEZONE_OFFSET_LABEL, PK_PHONE_HINT } from '../../utils/constants';
+import { PK_PHONE_HINT } from '../../utils/constants';
 
 const customerSchema = z.object({
-  customerName: z.string().min(2, 'Enter your full name'),
-  customerEmail: z.string().email('Enter a valid email address'),
-  customerPhone: z
-    .string()
-    .refine((val) => isValidPakistanPhone(val), {
-      message: 'Enter a valid Pakistani mobile number (e.g. +92 300 1234567 or 0300-1234567)',
-    }),
-  notes: z.string().max(300, 'Keep notes under 300 characters').optional(),
+  full_name: z.string().trim().min(2, 'Enter your full name'),
+  phone: z.string().refine(isValidPakistanPhone, {
+    message: 'Enter a valid Pakistani mobile number (e.g. +92 300 1234567 or 0300-1234567)',
+  }),
+  notes: z.string().max(1000, 'Keep notes under 1000 characters').optional(),
 });
 
 const STEPS = [
@@ -47,160 +42,98 @@ const STEPS = [
 ];
 
 export function BookingPage() {
-  const { businessId } = useParams();
-  const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
-  const { state, createAppointment } = useNexTurn();
-  const { customerUser } = useAuth();
-  const { addToast } = useToast();
-
-  const business = state.businesses.find((b) => b.id === businessId);
-  const services = useMemo(
-    () => state.services.filter((s) => s.businessId === businessId && s.active),
-    [state.services, businessId]
+  const { slug } = useParams();
+  const { isLoading } = useAuth();
+  const query = useBusiness(slug);
+  // The form starts with the details of the signed-in person, so wait for them.
+  return (
+    <QueryState query={isLoading ? { isPending: true } : query}>
+      {(business) => <BookingForm business={business} />}
+    </QueryState>
   );
+}
 
-  const [step, setStep] = useState(1);
-  const [selectedServiceId, setSelectedServiceId] = useState(searchParams.get('serviceId') || services[0]?.id || '');
-  const [selectedStaffId, setSelectedStaffId] = useState('');
-  const [selectedDate, setSelectedDate] = useState(() => getTodayISO());
-  const [selectedTime, setSelectedTime] = useState('');
+/** Service, specialist, date and time are kept in the address, so signing in does not lose them. */
+function BookingForm({ business }) {
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { user } = useAuth();
+  const { addToast } = useToast();
+  const book = useBook();
+
+  const choose = (changes) =>
+    setParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        for (const [name, value] of Object.entries(changes)) {
+          if (value) next.set(name, value);
+          else next.delete(name);
+        }
+        return next;
+      },
+      { replace: true }
+    );
+
+  // Only services that somebody can do may be booked.
+  const services = business.services.filter((item) =>
+    business.professionals.some((person) => person.service_ids.includes(item.id))
+  );
+  const selectedService = services.find((item) => item.id === Number(params.get('service')));
+  const eligibleStaff = business.professionals.filter((person) => person.service_ids.includes(selectedService?.id));
+  const selectedStaff = eligibleStaff.find((person) => person.id === Number(params.get('professional')));
+  const date = params.get('date') || todayIn(business.timezone);
+  const startsAt = params.get('time') || '';
+
+  const [step, setStep] = useState(user && selectedService && selectedStaff && startsAt ? 4 : 1);
   const [customerDetails, setCustomerDetails] = useState(null);
-
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm({
+  const { register, handleSubmit, setError, formState: { errors } } = useForm({
     resolver: zodResolver(customerSchema),
-    defaultValues: {
-      customerName: customerUser?.name || '',
-      customerEmail: customerUser?.email || '',
-      customerPhone: customerUser?.phone || '',
-      notes: '',
-    },
+    defaultValues: { full_name: user?.full_name ?? '', phone: user?.phone ?? '', notes: '' },
   });
 
-  const eligibleStaff = useMemo(() => {
-    const allBizStaff = state.staff.filter((s) => s.businessId === businessId);
-    if (!selectedServiceId) return allBizStaff;
-    const assigned = allBizStaff.filter((s) => (s.serviceIds || []).includes(selectedServiceId));
-    return assigned.length > 0 ? assigned : allBizStaff;
-  }, [state.staff, businessId, selectedServiceId]);
-
-  useEffect(() => {
-    if (!eligibleStaff.some((s) => s.id === selectedStaffId)) {
-      setSelectedStaffId(eligibleStaff[0]?.id || '');
-    }
-  }, [eligibleStaff, selectedStaffId]);
-
-  const dateOptions = useMemo(() => {
-    const today = getTodayISO();
-    return Array.from({ length: 7 }).map((_, i) => addDaysISO(today, i));
-  }, []);
-
-  const slotResult = useMemo(() => {
-    if (!businessId || !selectedServiceId || !selectedDate) {
-      return { closedReason: '', slots: [] };
-    }
-    return getAvailableTimeSlots({
-      state,
-      businessId,
-      serviceId: selectedServiceId,
-      staffId: selectedStaffId,
-      dateISO: selectedDate,
-    });
-  }, [state, businessId, selectedServiceId, selectedStaffId, selectedDate]);
-
-  useEffect(() => {
-    if (selectedTime && !slotResult.slots.some((s) => s.time === selectedTime && s.available)) {
-      setSelectedTime('');
-    }
-  }, [slotResult, selectedTime]);
-
-  if (!business) {
-    return (
-      <div className="max-w-4xl mx-auto px-4 py-16">
-        <div className="rounded-2xl bg-white border border-slate-200">
-          <EmptyState
-            title="Business unavailable"
-            description="We could not locate this business to start a booking."
-            action={<Button onClick={() => navigate('/businesses')}>Explore businesses</Button>}
-          />
-        </div>
-      </div>
-    );
-  }
-
-  const selectedService = services.find((s) => s.id === selectedServiceId);
-  const selectedStaff = eligibleStaff.find((s) => s.id === selectedStaffId);
+  const continueToDetails = () => {
+    if (user) setStep(4);
+    else navigate('/login', { state: { from: location.pathname + location.search } });
+  };
 
   const onDetailsSubmit = (data) => {
-    setCustomerDetails({
-      ...data,
-      customerPhone: formatPakistanPhone(data.customerPhone),
-    });
+    setCustomerDetails({ ...data, phone: formatPakistanPhone(data.phone) });
     setStep(5);
   };
 
-  const handleConfirmBooking = async () => {
-    if (!selectedService || !selectedStaff || !selectedDate || !selectedTime || !customerDetails) {
-      addToast({ title: 'Incomplete booking details', tone: 'error' });
-      return;
-    }
-    const check = getAvailableTimeSlots({
-      state,
-      businessId: business.id,
-      serviceId: selectedService.id,
-      staffId: selectedStaff.id,
-      dateISO: selectedDate,
-    });
-    const stillOpen = check.slots.some((s) => s.time === selectedTime && s.available);
-    if (!stillOpen) {
-      addToast({
-        title: 'Slot no longer available',
-        description: 'Please select another open time slot.',
-        tone: 'error',
-      });
-      setStep(3);
-      return;
-    }
-
-    const created = await createAppointment({
-      businessId: business.id,
-      serviceId: selectedService.id,
-      staffId: selectedStaff.id,
-      date: selectedDate,
-      time: selectedTime,
-      duration: selectedService.duration,
-      customerName: customerDetails.customerName,
-      customerEmail: customerDetails.customerEmail,
-      customerPhone: customerDetails.customerPhone,
-      notes: customerDetails.notes || '',
-      actor: 'Customer Portal',
-    });
-
-    if (created) {
-      addToast({
-        title: `Booking confirmed (${created.token})`,
-        description: `Reference ${created.ref} saved.`,
-        tone: 'success',
-      });
-      navigate('/booking-confirmation', {
-        state: {
-          appointment: created,
-          businessName: business.name,
-          serviceName: selectedService.name,
-          staffName: selectedStaff.name,
+  const handleConfirmBooking = () =>
+    book.mutate(
+      {
+        business: business.slug,
+        service: selectedService.id,
+        professional: selectedStaff.id,
+        starts_at: startsAt,
+        ...customerDetails,
+      },
+      {
+        onSuccess: (visit) => {
+          addToast({ title: `Token ${visit.token} is yours`, tone: 'success' });
+          navigate(`/booking-confirmation/${visit.reference}`, { replace: true });
         },
-      });
-    }
-  };
+        onError: (error) => {
+          const { status, fields } = toApiError(error);
+          const invalid = ['full_name', 'phone', 'notes'].filter((name) => fields[name]);
+          invalid.forEach((name) => setError(name, { message: fields[name][0] }));
+          if (invalid.length > 0) setStep(4);
+          else if (status === 409) {
+            // Somebody else took this time, or the hours changed.
+            choose({ time: '' });
+            setStep(3);
+          }
+        },
+      }
+    );
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
       <Link
-        to={`/businesses/${business.id}`}
+        to={`/businesses/${business.slug}`}
         className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 hover:text-slate-900 transition-colors mb-6"
       >
         <ArrowLeft className="h-4 w-4" />
@@ -209,7 +142,7 @@ export function BookingPage() {
 
       <div className="mb-8">
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Book an appointment</h1>
-        <p className="text-sm text-slate-600 mt-1">{business.name} · {business.location}, {business.city}</p>
+        <p className="text-sm text-slate-600 mt-1">{[business.name, business.neighborhood, business.city].filter(Boolean).join(' · ')}</p>
       </div>
 
       {/* Stepper */}
@@ -261,14 +194,17 @@ export function BookingPage() {
                 <h2 className="text-lg font-semibold text-slate-900">1. Select a service</h2>
                 <p className="text-xs text-slate-500 mt-0.5">Choose the appointment type you would like to book.</p>
               </div>
+              {services.length === 0 && (
+                <p className="text-sm text-slate-500">This business has no services to book online yet.</p>
+              )}
               <div className="space-y-3 pt-1">
                 {services.map((svc) => {
-                  const selected = svc.id === selectedServiceId;
+                  const selected = svc.id === selectedService?.id;
                   return (
                     <button
                       key={svc.id}
                       type="button"
-                      onClick={() => setSelectedServiceId(svc.id)}
+                      onClick={() => choose({ service: svc.id, professional: '', time: '' })}
                       className={`w-full text-left rounded-xl border p-4.5 transition-all flex items-center justify-between gap-4 ${
                         selected
                           ? 'border-[#1E3A8A] bg-indigo-50/45 ring-2 ring-[#1E3A8A]/12'
@@ -279,12 +215,12 @@ export function BookingPage() {
                         <p className="text-sm font-semibold text-slate-900">{svc.name}</p>
                         <p className="text-xs text-slate-600 mt-1 leading-relaxed">{svc.description}</p>
                         <p className="text-xs text-slate-500 mt-2 tabular-nums">
-                          {svc.category} · {formatDuration(svc.duration)}
+                          {[svc.service_type, formatDuration(svc.duration_minutes)].filter(Boolean).join(' · ')}
                         </p>
                       </div>
                       <div className="flex flex-col items-end gap-2 shrink-0">
                         <span className="text-base font-semibold text-slate-900 tabular-nums">
-                          {formatCurrency(svc.price)}
+                          {formatMoney(svc.price, business.currency)}
                         </span>
                         <span
                           className={`h-5 w-5 rounded-full border flex items-center justify-center transition-colors ${
@@ -299,7 +235,7 @@ export function BookingPage() {
                 })}
               </div>
               <div className="pt-5 flex justify-end border-t border-slate-100">
-                <Button disabled={!selectedServiceId} size="lg" onClick={() => setStep(2)}>
+                <Button disabled={!selectedService} size="lg" onClick={() => setStep(2)}>
                   Continue to staff
                 </Button>
               </div>
@@ -315,12 +251,12 @@ export function BookingPage() {
               </div>
               <div className="space-y-3 pt-1">
                 {eligibleStaff.map((member) => {
-                  const selected = member.id === selectedStaffId;
+                  const selected = member.id === selectedStaff?.id;
                   return (
                     <button
                       key={member.id}
                       type="button"
-                      onClick={() => setSelectedStaffId(member.id)}
+                      onClick={() => choose({ professional: member.id, time: '' })}
                       className={`w-full text-left rounded-xl border p-4.5 transition-all flex items-center justify-between gap-4 ${
                         selected
                           ? 'border-[#1E3A8A] bg-indigo-50/45 ring-2 ring-[#1E3A8A]/12'
@@ -329,25 +265,22 @@ export function BookingPage() {
                     >
                       <div className="flex items-center gap-3.5 min-w-0">
                         <div className="h-11 w-11 rounded-xl bg-[#0F172A] text-white text-sm font-semibold flex items-center justify-center shrink-0">
-                          {getInitials(member.name)}
+                          {getInitials(member.display_name)}
                         </div>
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold text-slate-900 truncate">{member.name}</p>
+                          <p className="text-sm font-semibold text-slate-900 truncate">{member.display_name}</p>
                           <p className="text-xs text-slate-500 mt-0.5">
-                            {member.role} · Shift {formatShift12h(member.shift)}
+                            {[member.title, formatShifts(member.shifts)].filter(Boolean).join(' · ')}
                           </p>
                         </div>
                       </div>
-                      <span className={`text-xs font-medium whitespace-nowrap ${member.available ? 'text-emerald-700' : 'text-slate-500'}`}>
-                        {member.available ? 'Available' : 'Off duty today'}
-                      </span>
                     </button>
                   );
                 })}
               </div>
               <div className="pt-5 flex items-center justify-between border-t border-slate-100">
                 <Button variant="secondary" onClick={() => setStep(1)}>Back</Button>
-                <Button disabled={!selectedStaffId} size="lg" onClick={() => setStep(3)}>
+                <Button disabled={!selectedStaff} size="lg" onClick={() => setStep(3)}>
                   Continue to date & time
                 </Button>
               </div>
@@ -359,83 +292,25 @@ export function BookingPage() {
             <div className="space-y-6">
               <div>
                 <h2 className="text-lg font-semibold text-slate-900">3. Pick a date and open time slot</h2>
-                <p className="text-xs text-slate-500 mt-0.5">Breaks, holidays, past times, and booked slots are disabled automatically.</p>
+                <p className="text-xs text-slate-500 mt-0.5">Breaks, holidays, past times and booked times cannot be chosen.</p>
               </div>
 
-              <div>
-                <p className="text-xs font-semibold text-slate-700 mb-2.5">Select date</p>
-                <div className="grid grid-cols-3 sm:grid-cols-7 gap-2">
-                  {dateOptions.map((d) => {
-                    const active = d === selectedDate;
-                    return (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => {
-                          setSelectedDate(d);
-                          setSelectedTime('');
-                        }}
-                        className={`rounded-xl border px-2 py-3 text-center transition-all ${
-                          active
-                            ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-sm'
-                            : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        <span className="block text-[11px] opacity-75">{formatWeekdayShort(d)}</span>
-                        <span className="block text-sm font-bold mt-0.5 tabular-nums">{formatDayMonth(d)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-2.5">
-                  <p className="text-xs font-semibold text-slate-700">Open time slots · {TIMEZONE_OFFSET_LABEL}</p>
-                  <p className="text-xs text-slate-400">
-                    {slotResult.slots.filter((s) => s.available).length} available
-                  </p>
-                </div>
-
-                {slotResult.closedReason ? (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-sm text-amber-800">
-                    {slotResult.closedReason} Please choose another date.
-                  </div>
-                ) : slotResult.slots.length === 0 ? (
-                  <p className="text-sm text-slate-500 py-4">No slots configured for this day.</p>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    {slotResult.slots.map((slot) => {
-                      const active = selectedTime === slot.time && slot.available;
-                      return (
-                        <button
-                          key={slot.time}
-                          type="button"
-                          disabled={!slot.available}
-                          onClick={() => setSelectedTime(slot.time)}
-                          className={`rounded-xl border px-3 py-2.5 text-xs font-semibold tabular-nums transition-all ${
-                            !slot.available
-                              ? 'border-slate-100 bg-slate-50 text-slate-400 cursor-not-allowed line-through'
-                              : active
-                                ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-sm'
-                                : 'border-slate-200 bg-white text-slate-800 hover:border-[#1E3A8A] hover:bg-indigo-50/40'
-                          }`}
-                        >
-                          <span>{formatTime12h(slot.time)}</span>
-                          {!slot.available && slot.reason && (
-                            <span className="block text-[10px] font-normal no-underline mt-0.5">{slot.reason}</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <SlotPicker
+                slug={business.slug}
+                service={selectedService?.id}
+                professional={selectedStaff?.id}
+                timezone={business.timezone}
+                maxDays={business.booking_rules.max_advance_days}
+                date={date}
+                onDate={(next) => choose({ date: next, time: '' })}
+                value={startsAt}
+                onChange={(time) => choose({ date, time })}
+              />
 
               <div className="pt-5 flex items-center justify-between border-t border-slate-100">
                 <Button variant="secondary" onClick={() => setStep(2)}>Back</Button>
-                <Button disabled={!selectedTime} size="lg" onClick={() => setStep(4)}>
-                  Continue to details
+                <Button disabled={!startsAt} size="lg" onClick={continueToDetails}>
+                  {user ? 'Continue to details' : 'Sign in to continue'}
                 </Button>
               </div>
             </div>
@@ -448,22 +323,9 @@ export function BookingPage() {
                 <h2 className="text-lg font-semibold text-slate-900">4. Your details</h2>
                 <p className="text-xs text-slate-500 mt-0.5">Used to generate your booking reference and live queue updates.</p>
               </div>
-              <Input
-                label="Full name"
-                required
-                placeholder="Tehzeeb Fatima"
-                error={errors.customerName?.message}
-                {...register('customerName')}
-              />
+              <Input label="Full name" required error={errors.full_name?.message} {...register('full_name')} />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Input
-                  label="Email address"
-                  type="email"
-                  required
-                  placeholder="you@example.pk"
-                  error={errors.customerEmail?.message}
-                  {...register('customerEmail')}
-                />
+                <Input label="Email address" value={user?.email ?? ''} disabled hint="From your account. Change it on your profile page." />
                 <Input
                   label="Mobile number (+92)"
                   type="tel"
@@ -471,8 +333,8 @@ export function BookingPage() {
                   required
                   placeholder="+92 300 1234567"
                   hint={PK_PHONE_HINT}
-                  error={errors.customerPhone?.message}
-                  {...register('customerPhone')}
+                  error={errors.phone?.message}
+                  {...register('phone')}
                 />
               </div>
               <Textarea
@@ -494,7 +356,7 @@ export function BookingPage() {
               <div>
                 <h2 className="text-lg font-semibold text-slate-900">5. Review and confirm</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Confirming issues a demo booking reference and live queue token stored in your browser.
+                  {business.booking_rules.auto_confirm ? 'Your booking is confirmed at once.' : 'The business confirms your booking first.'}
                 </p>
               </div>
 
@@ -506,32 +368,32 @@ export function BookingPage() {
                 <div className="py-3.5 flex justify-between gap-4 text-sm">
                   <dt className="text-slate-500">Service</dt>
                   <dd className="font-semibold text-slate-900 text-right">
-                    {selectedService?.name} ({formatCurrency(selectedService?.price)})
+                    {selectedService?.name} ({formatMoney(selectedService?.price, business.currency)})
                   </dd>
                 </div>
                 <div className="py-3.5 flex justify-between gap-4 text-sm">
                   <dt className="text-slate-500">Specialist</dt>
-                  <dd className="font-medium text-slate-900 text-right">{selectedStaff?.name}</dd>
+                  <dd className="font-medium text-slate-900 text-right">{selectedStaff?.display_name}</dd>
                 </div>
                 <div className="py-3.5 flex justify-between gap-4 text-sm">
                   <dt className="text-slate-500">Date & time</dt>
                   <dd className="font-semibold text-[#1E3A8A] tabular-nums text-right">
-                    {formatDisplayDate(selectedDate)} · {formatTime12h(selectedTime)} PKT
+                    {formatDateTime(startsAt, business.timezone)}
                   </dd>
                 </div>
                 <div className="py-3.5 flex justify-between gap-4 text-sm">
                   <dt className="text-slate-500">Customer</dt>
-                  <dd className="font-medium text-slate-900 text-right">{customerDetails?.customerName}</dd>
+                  <dd className="font-medium text-slate-900 text-right">{customerDetails?.full_name}</dd>
                 </div>
                 <div className="py-3.5 flex justify-between gap-4 text-sm">
                   <dt className="text-slate-500">Contact</dt>
-                  <dd className="text-slate-700 text-right">{customerDetails?.customerEmail} · {customerDetails?.customerPhone}</dd>
+                  <dd className="text-slate-700 text-right">{user?.email} · {customerDetails?.phone}</dd>
                 </div>
               </dl>
 
               <div className="pt-3 flex items-center justify-between">
                 <Button variant="secondary" onClick={() => setStep(4)}>Back</Button>
-                <Button variant="indigo" size="lg" onClick={handleConfirmBooking}>
+                <Button variant="indigo" size="lg" loading={book.isPending} onClick={handleConfirmBooking}>
                   Confirm booking
                 </Button>
               </div>
@@ -545,7 +407,7 @@ export function BookingPage() {
             <h3 className="text-sm font-semibold text-slate-900">Booking summary</h3>
             {selectedService && (
               <span className="text-sm font-bold text-slate-900 tabular-nums">
-                {formatCurrency(selectedService.price)}
+                {formatMoney(selectedService.price, business.currency)}
               </span>
             )}
           </div>
@@ -558,7 +420,7 @@ export function BookingPage() {
                 <p className="text-xs text-slate-500">Service</p>
                 <p className="font-medium text-slate-900">{selectedService?.name || 'Not selected'}</p>
                 {selectedService && (
-                  <p className="text-xs text-slate-500 tabular-nums mt-0.5">{formatDuration(selectedService.duration)}</p>
+                  <p className="text-xs text-slate-500 tabular-nums mt-0.5">{formatDuration(selectedService.duration_minutes)}</p>
                 )}
               </div>
             </div>
@@ -568,7 +430,7 @@ export function BookingPage() {
               </div>
               <div>
                 <p className="text-xs text-slate-500">Specialist</p>
-                <p className="font-medium text-slate-900">{selectedStaff?.name || 'Choose specialist'}</p>
+                <p className="font-medium text-slate-900">{selectedStaff?.display_name || 'Choose specialist'}</p>
               </div>
             </div>
             <div className="flex items-start gap-3">
@@ -578,14 +440,13 @@ export function BookingPage() {
               <div>
                 <p className="text-xs text-slate-500">Date & time</p>
                 <p className="font-medium text-slate-900 tabular-nums">
-                  {selectedDate ? formatDisplayDate(selectedDate) : 'Choose date'}
-                  {selectedTime ? ` at ${formatTime12h(selectedTime)} PKT` : ''}
+                  {startsAt ? formatDateTime(startsAt, business.timezone) : formatDate(date)}
                 </p>
               </div>
             </div>
           </div>
           <div className="pt-4 border-t border-slate-100 text-xs text-slate-500 leading-relaxed">
-            Wait-time estimates update live after check-in. You can cancel or reschedule from My Bookings anytime.
+            You can cancel or reschedule in My Bookings until {business.booking_rules.cancel_window_hours ? `${business.booking_rules.cancel_window_hours} h before` : 'the start of'} the appointment.
           </div>
         </aside>
       </div>

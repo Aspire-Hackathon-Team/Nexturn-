@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 export function Modal({ open, onClose, title, description, size = 'md', children, footer }) {
@@ -24,7 +25,8 @@ export function Modal({ open, onClose, title, description, size = 'md', children
     xl: 'max-w-4xl',
   };
 
-  return (
+  // At the end of <body>, so an animated page cannot push it under the header.
+  return createPortal(
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-[3px] animate-fade-in"
       role="dialog"
@@ -60,6 +62,7 @@ export function Modal({ open, onClose, title, description, size = 'md', children
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
