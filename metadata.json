@@ -1,0 +1,6 @@
+{
+  "name": "NexTurn",
+  "description": "Smart appointment booking and real-time queue management platform for clinics, salons, and modern service businesses. Your Turn. Without the Wait.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
