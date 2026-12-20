@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -18,6 +18,7 @@ import {
   LogOut,
   ExternalLink,
   X,
+  ShieldCheck,
   CheckCheck,
   UserPlus,
 } from 'lucide-react';
@@ -27,16 +28,19 @@ import { Modal } from '../components/ui/Modal';
 import { StatusText } from '../components/ui/StatusText';
 import { Button } from '../components/ui/Button';
 import { WalkInModal } from '../components/admin/WalkInModal';
-import { useNexTurn } from '../context/NexTurnContext';
-import { useAuth } from '../context/AuthContext';
-import { formatRelativeMinutes, formatDisplayDate, formatTime12h, getInitials } from '../utils/formatters';
-import { QUEUE_RUN_STATES } from '../utils/constants';
+import { logout, useAuth } from '../api/auth.ts';
+import { useConsole, useManage, useManageAction, useWorkspace } from '../api/workspace.ts';
+import { PageLoader } from '../components/feedback/ApiFeedback';
+import { useDebounce } from '../hooks/useDebounce';
+import { VisitStatus } from '../components/shared/VisitStatus';
+import { formatRelative, formatVisitTime, getInitials } from '../utils/formatters';
+import { QUEUE_STATES, ROLES } from '../utils/constants';
 
 const ADMIN_NAV_GROUPS = [
   {
     title: 'Operations',
     items: [
-      { to: '/admin', label: 'Overview', icon: LayoutDashboard, end: true },
+      { to: '/admin', label: 'Overview', icon: LayoutDashboard, end: true, allow: 'frontDesk' },
       { to: '/admin/queue', label: 'Live Queue', icon: ListOrdered },
     ],
   },
@@ -45,23 +49,24 @@ const ADMIN_NAV_GROUPS = [
     items: [
       { to: '/admin/appointments', label: 'Appointments', icon: CalendarCheck },
       { to: '/admin/calendar', label: 'Calendar', icon: CalendarDays },
-      { to: '/admin/customers', label: 'Customers', icon: Users },
+      { to: '/admin/customers', label: 'Customers', icon: Users, allow: 'frontDesk' },
     ],
   },
   {
     title: 'Management',
     items: [
-      { to: '/admin/staff', label: 'Staff', icon: UserCog },
-      { to: '/admin/services', label: 'Services', icon: Briefcase },
-      { to: '/admin/business', label: 'Business Profile', icon: Building2 },
+      { to: '/admin/staff', label: 'Staff', icon: UserCog, allow: 'frontDesk' },
+      { to: '/admin/services', label: 'Services', icon: Briefcase, allow: 'frontDesk' },
+      { to: '/admin/business', label: 'Business Profile', icon: Building2, allow: 'frontDesk' },
+      { to: '/admin/team', label: 'Team & Logins', icon: ShieldCheck, allow: 'owner' },
     ],
   },
   {
     title: 'Workspace',
     items: [
-      { to: '/admin/notifications', label: 'Notifications', icon: Bell },
-      { to: '/admin/reports', label: 'Reports & Analytics', icon: BarChart3 },
-      { to: '/admin/settings', label: 'Settings', icon: Settings },
+      { to: '/admin/notifications', label: 'Notifications', icon: Bell, allow: 'frontDesk' },
+      { to: '/admin/reports', label: 'Reports & Analytics', icon: BarChart3, allow: 'owner' },
+      { to: '/admin/settings', label: 'Settings', icon: Settings, allow: 'frontDesk' },
     ],
   },
 ];
@@ -72,19 +77,12 @@ export function AdminLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const {
-    state,
-    activeBusiness,
-    activeBusinessId,
-    setActiveBusinessId,
-    getQueueSummary,
-    markNotificationRead,
-    markAllNotificationsRead,
-    walkInModalOpen,
-    openWalkInModal,
-    closeWalkInModal,
-  } = useNexTurn();
-  const { adminUser, logoutAdmin } = useAuth();
+  const { user } = useAuth();
+  const { memberships, slug, name, status, role, timezone, isOwner, isFrontDesk } = useWorkspace();
+  const { choose, walkInOpen, setWalkInOpen } = useConsole();
+  const board = useManage('queue/', { live: true }).data;
+  const inbox = useManage('notifications/', { params: { page_size: 8 }, enabled: isFrontDesk }).data;
+  const markRead = useManageAction();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -100,46 +98,28 @@ export function AdminLayout() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const queueSummary = getQueueSummary(activeBusinessId);
-  const qRun = QUEUE_RUN_STATES[queueSummary.queueState.status] || QUEUE_RUN_STATES.idle;
+  const queue = QUEUE_STATES[board?.queue.state] ?? QUEUE_STATES.NOT_STARTED;
+  const waiting = board?.counts.waiting ?? 0;
+  const unreadCount = inbox?.unread_count ?? 0;
+  const allowed = (item) => !item.allow || (item.allow === 'owner' ? isOwner : isFrontDesk);
+  const signOut = async () => {
+    await logout();
+    navigate('/admin/login');
+  };
 
-  const businessNotifications = useMemo(
-    () => state.notifications.filter((n) => n.businessId === activeBusinessId).slice(0, 8),
-    [state.notifications, activeBusinessId]
-  );
-  const unreadCount = businessNotifications.filter((n) => !n.read).length;
+  const currentNavLabel =
+    FLAT_NAV.find((item) => (item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)))?.label ??
+    'Console';
 
-  const currentNavLabel = useMemo(() => {
-    const match = FLAT_NAV.find((item) =>
-      item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
-    );
-    return match?.label || 'Console';
-  }, [location.pathname]);
-
-  const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return { appointments: [], customers: [], tokens: [] };
-    const appointments = state.appointments
-      .filter(
-        (a) =>
-          a.businessId === activeBusinessId &&
-          (a.customerName.toLowerCase().includes(q) ||
-            a.ref.toLowerCase().includes(q) ||
-            (a.token || '').toLowerCase().includes(q))
-      )
-      .slice(0, 4);
-    const customers = state.customers
-      .filter((c) => c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q))
-      .slice(0, 4);
-    const tokens = state.queueEntries
-      .filter(
-        (e) =>
-          e.businessId === activeBusinessId &&
-          (e.token.toLowerCase().includes(q) || e.customerName.toLowerCase().includes(q))
-      )
-      .slice(0, 4);
-    return { appointments, customers, tokens };
-  }, [searchQuery, state.appointments, state.customers, state.queueEntries, activeBusinessId]);
+  const searchText = useDebounce(searchQuery.trim(), 300);
+  const searching = searchOpen && searchText.length > 1;
+  const foundVisits = useManage('appointments/', { params: { search: searchText, page_size: 6 }, enabled: searching });
+  const foundCustomers = useManage('customers/', { params: { search: searchText, page_size: 4 }, enabled: searching && isFrontDesk });
+  const openResult = (path) => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    navigate(path);
+  };
 
   const renderSidebarContent = (onNavigate) => (
     <div className="flex flex-col h-full bg-[#0A1120] text-slate-200 border-r border-white/5">
@@ -162,20 +142,20 @@ export function AdminLayout() {
       {/* Active Workspace Summary */}
       <div className="mx-3 mt-4 mb-2 rounded-xl bg-white/[0.045] ring-1 ring-white/8 px-3.5 py-3">
         <p className="text-[11px] font-medium text-slate-400 mb-0.5">Active location</p>
-        <p className="text-sm font-semibold text-white truncate">{activeBusiness?.name}</p>
+        <p className="text-sm font-semibold text-white truncate">{name}</p>
         <p className="text-[11px] text-slate-400 truncate mt-0.5 tabular-nums">
-          {activeBusiness?.location}, {activeBusiness?.city} · {queueSummary.waiting.length} waiting
+          {ROLES[role]} · {waiting} waiting
         </p>
       </div>
 
       <nav aria-label="Admin sidebar navigation" className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
-        {ADMIN_NAV_GROUPS.map((group) => (
+        {ADMIN_NAV_GROUPS.filter((group) => group.items.some(allowed)).map((group) => (
           <div key={group.title}>
             <p className="px-3 mb-1.5 text-[11px] font-medium text-slate-400/80">
               {group.title}
             </p>
             <div className="space-y-0.5">
-              {group.items.map((item) => {
+              {group.items.filter(allowed).map((item) => {
                 const Icon = item.icon;
                 return (
                   <NavLink
@@ -193,9 +173,9 @@ export function AdminLayout() {
                   >
                     <Icon className="h-4 w-4 shrink-0 opacity-85" aria-hidden="true" />
                     <span className="truncate">{item.label}</span>
-                    {item.to === '/admin/queue' && queueSummary.waiting.length > 0 && (
+                    {item.to === '/admin/queue' && waiting > 0 && (
                       <span className="ml-auto text-[11px] font-mono tabular-nums text-indigo-200/90">
-                        {queueSummary.waiting.length}
+                        {waiting}
                       </span>
                     )}
                     {item.to === '/admin/notifications' && unreadCount > 0 && (
@@ -221,10 +201,7 @@ export function AdminLayout() {
         </Link>
         <button
           type="button"
-          onClick={() => {
-            logoutAdmin();
-            navigate('/admin/login');
-          }}
+          onClick={signOut}
           className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] transition-colors"
         >
           <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -276,26 +253,26 @@ export function AdminLayout() {
             </div>
             <div className="hidden xl:flex items-center gap-2.5 pl-4 ml-2 border-l border-slate-200">
               <StatusText
-                status={queueSummary.queueState.status}
-                label={`Queue ${qRun.label}`}
-                tone={qRun.tone}
+                status={board?.queue.state}
+                label={`Queue ${queue.label.toLowerCase()}`}
+                tone={queue.tone}
               />
             </div>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {/* Prominent Add Walk-in Customer CTA */}
-            <Button
+            {isFrontDesk && <Button
               variant="indigo"
               size="sm"
-              onClick={openWalkInModal}
+              onClick={() => setWalkInOpen(true)}
               className="shrink-0"
               aria-label="Add Walk-in Customer"
             >
               <UserPlus className="h-4 w-4" />
               <span className="hidden sm:inline">Add Walk-in Customer</span>
               <span className="sm:hidden">Walk-in</span>
-            </Button>
+            </Button>}
 
             {/* Business Switcher */}
             <Dropdown
@@ -307,7 +284,7 @@ export function AdminLayout() {
                   aria-label="Switch business location"
                 >
                   <Building2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                  <span className="truncate">{activeBusiness?.name}</span>
+                  <span className="truncate">{name}</span>
                   <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                 </button>
               }
@@ -315,17 +292,17 @@ export function AdminLayout() {
               <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 border-b border-slate-100">
                 Switch Location
               </div>
-              {state.businesses.map((biz) => (
+              {memberships.map((item) => (
                 <button
-                  key={biz.id}
+                  key={item.business}
                   type="button"
-                  onClick={() => setActiveBusinessId(biz.id)}
+                  onClick={() => choose(item.business)}
                   className={`w-full text-left px-3 py-2 text-xs hover:bg-slate-50 flex flex-col transition-colors ${
-                    biz.id === activeBusinessId ? 'bg-indigo-50/50 font-semibold text-[#1E3A8A]' : 'text-slate-700'
+                    item.business === slug ? 'bg-indigo-50/50 font-semibold text-[#1E3A8A]' : 'text-slate-700'
                   }`}
                 >
-                  <span className="truncate">{biz.name}</span>
-                  <span className="text-[11px] font-normal text-slate-500">{biz.location}, {biz.city}</span>
+                  <span className="truncate">{item.business_name}</span>
+                  <span className="text-[11px] font-normal text-slate-500">{ROLES[item.role]}</span>
                 </button>
               ))}
             </Dropdown>
@@ -345,7 +322,7 @@ export function AdminLayout() {
             </button>
 
             {/* Notification Center */}
-            <Dropdown
+            {isFrontDesk && <Dropdown
               align="right"
               trigger={
                 <button
@@ -367,7 +344,7 @@ export function AdminLayout() {
                   <span className="text-xs font-semibold text-slate-900">Notifications</span>
                   <button
                     type="button"
-                    onClick={() => markAllNotificationsRead(activeBusinessId)}
+                    onClick={() => markRead.mutate({ path: 'notifications/read-all/' })}
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E3A8A] hover:underline"
                   >
                     <CheckCheck className="h-3 w-3" />
@@ -375,22 +352,22 @@ export function AdminLayout() {
                   </button>
                 </div>
                 <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
-                  {businessNotifications.length === 0 ? (
+                  {!inbox?.results.length ? (
                     <p className="px-3 py-6 text-center text-xs text-slate-500">No notifications yet.</p>
                   ) : (
-                    businessNotifications.map((n) => (
+                    inbox.results.map((n) => (
                       <button
                         key={n.id}
                         type="button"
-                        onClick={() => markNotificationRead(n.id)}
+                        onClick={() => !n.read_at && markRead.mutate({ path: `notifications/${n.id}/read/` })}
                         className={`w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors ${
-                          n.read ? 'opacity-70' : 'bg-indigo-50/35'
+                          n.read_at ? 'opacity-70' : 'bg-indigo-50/35'
                         }`}
                       >
                         <p className="text-xs font-semibold text-slate-900">{n.title}</p>
-                        <p className="text-xs text-slate-600 mt-0.5 line-clamp-2">{n.message}</p>
+                        <p className="text-xs text-slate-600 mt-0.5 line-clamp-2">{n.body}</p>
                         <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-                          {formatRelativeMinutes(n.createdAt)}
+                          {formatRelative(n.created_at)}
                         </p>
                       </button>
                     ))
@@ -405,7 +382,7 @@ export function AdminLayout() {
                   </Link>
                 </div>
               </div>
-            </Dropdown>
+            </Dropdown>}
 
             {/* Profile Menu */}
             <Dropdown
@@ -417,24 +394,24 @@ export function AdminLayout() {
                   aria-label="Open admin profile menu"
                 >
                   <span className="h-6 w-6 rounded-lg bg-[#0F172A] text-white text-[11px] font-semibold flex items-center justify-center shrink-0">
-                    {getInitials(adminUser?.name || 'Admin')}
+                    {getInitials(user.full_name)}
                   </span>
                   <span className="hidden md:inline text-xs font-medium text-slate-800 max-w-[110px] truncate">
-                    {adminUser?.name || 'Admin Demo'}
+                    {user.full_name}
                   </span>
                 </button>
               }
             >
               <div className="px-3.5 py-2 border-b border-slate-100">
-                <p className="text-xs font-semibold text-slate-900 truncate">{adminUser?.name || 'Tariq Mehmood'}</p>
-                <p className="text-[11px] text-slate-500 truncate">{adminUser?.email || 'ops@shifacare.pk'}</p>
+                <p className="text-xs font-semibold text-slate-900 truncate">{user.full_name}</p>
+                <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
               </div>
               <button
                 type="button"
-                onClick={() => navigate('/admin/settings')}
+                onClick={() => navigate('/profile')}
                 className="w-full text-left px-3.5 py-2 text-xs text-slate-700 hover:bg-slate-50 transition-colors"
               >
-                Workspace Settings
+                My Account
               </button>
               <button
                 type="button"
@@ -445,10 +422,7 @@ export function AdminLayout() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  logoutAdmin();
-                  navigate('/admin/login');
-                }}
+                onClick={signOut}
                 className="w-full text-left px-3.5 py-2 text-xs text-rose-700 hover:bg-rose-50 border-t border-slate-100 mt-1 transition-colors"
               >
                 Sign out
@@ -457,8 +431,17 @@ export function AdminLayout() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto animate-fade-up" key={location.pathname}>
-          <Outlet />
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto animate-fade-up" key={`${slug}${location.pathname}${location.search}`}>
+          {status !== 'APPROVED' && (
+            <p className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              {status === 'PENDING'
+                ? 'This business is waiting for approval. You can set up hours, services and staff now; bookings start after approval.'
+                : 'This business is not active on NexTurn, so customers cannot book it.'}
+            </p>
+          )}
+          <Suspense fallback={<PageLoader />}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
 
@@ -470,7 +453,7 @@ export function AdminLayout() {
           setSearchQuery('');
         }}
         title="Search workspace"
-        description={`Searching inside ${activeBusiness?.name || 'current location'}`}
+        description={`Searching inside ${name}`}
       >
         <div className="space-y-4">
           <div className="relative">
@@ -480,103 +463,51 @@ export function AdminLayout() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by customer name, booking reference, or token (e.g. S-103)..."
+              placeholder="Search by customer name, booking reference or token..."
               className="w-full h-11 pl-10 pr-4 rounded-xl border border-slate-200 text-sm focus:border-[#1E3A8A] focus:ring-3 focus:ring-[#1E3A8A]/10 outline-none"
             />
           </div>
 
-          {!searchQuery.trim() ? (
-            <p className="text-xs text-slate-500 py-5 text-center">
-              Type a token number, customer name, email, or booking reference to jump directly to a record.
-            </p>
+          {searchText.length < 2 ? (
+            <p className="text-xs text-slate-500 py-5 text-center">Type at least two letters or numbers.</p>
           ) : (
-            <div className="space-y-4">
-              {searchResults.tokens.length > 0 && (
-                <div>
-                  <p className="text-xs font-semibold text-slate-500 mb-1.5">Live Queue Tokens</p>
-                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                    {searchResults.tokens.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setSearchOpen(false);
-                          navigate('/admin/queue');
-                        }}
-                        className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 text-sm transition-colors"
-                      >
-                        <span>
-                          <span className="font-mono font-semibold text-[#1E3A8A] mr-2">{t.token}</span>
-                          {t.customerName}
-                        </span>
-                        <span className="text-xs text-slate-500 capitalize">{t.status.replace('_', ' ')}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+            <div className="divide-y divide-slate-100" aria-live="polite">
+              {foundVisits.data?.results.map((visit) => (
+                <button
+                  key={visit.reference}
+                  type="button"
+                  onClick={() => openResult(`/admin/appointments?search=${encodeURIComponent(visit.reference)}`)}
+                  className="w-full px-2 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 text-sm"
+                >
+                  <span className="min-w-0">
+                    <span className="font-mono font-semibold text-[#1E3A8A] mr-2">{visit.token}</span>
+                    {visit.customer_name}
+                    <span className="block text-xs text-slate-500 tabular-nums">{formatVisitTime(visit, timezone)}</span>
+                  </span>
+                  <VisitStatus status={visit.status} />
+                </button>
+              ))}
+              {foundCustomers.data?.results.map((customer) => (
+                <button
+                  key={customer.id}
+                  type="button"
+                  onClick={() => openResult(`/admin/customers?search=${encodeURIComponent(customer.phone)}`)}
+                  className="w-full px-2 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 text-sm"
+                >
+                  <span className="font-medium text-slate-900">{customer.full_name}</span>
+                  <span className="text-xs text-slate-500">Customer · {customer.phone}</span>
+                </button>
+              ))}
+              {!foundVisits.isFetching && !foundVisits.data?.results.length && !foundCustomers.data?.results.length && (
+                <p className="text-sm text-slate-500 text-center py-6">Nothing found for “{searchText}”.</p>
               )}
-
-              {searchResults.appointments.length > 0 && (
-                <div>
-                  <p className="text-xs font-semibold text-slate-500 mb-1.5">Appointments</p>
-                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                    {searchResults.appointments.map((a) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        onClick={() => {
-                          setSearchOpen(false);
-                          navigate('/admin/appointments');
-                        }}
-                        className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 text-sm transition-colors"
-                      >
-                        <span>
-                          <span className="font-medium text-slate-900">{a.customerName}</span>
-                          <span className="text-xs text-slate-500 ml-2 font-mono">{a.ref}</span>
-                        </span>
-                        <span className="text-xs text-slate-500 tabular-nums">{formatDisplayDate(a.date)} · {formatTime12h(a.time)} PKT</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {searchResults.customers.length > 0 && (
-                <div>
-                  <p className="text-xs font-semibold text-slate-500 mb-1.5">Customers</p>
-                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                    {searchResults.customers.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          setSearchOpen(false);
-                          navigate('/admin/customers');
-                        }}
-                        className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 text-sm transition-colors"
-                      >
-                        <span className="font-medium text-slate-900">{c.name}</span>
-                        <span className="text-xs text-slate-500">{c.email}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {searchResults.tokens.length === 0 &&
-                searchResults.appointments.length === 0 &&
-                searchResults.customers.length === 0 && (
-                  <p className="text-sm text-slate-500 text-center py-6">
-                    No results found for “{searchQuery}”.
-                  </p>
-                )}
             </div>
           )}
         </div>
       </Modal>
 
       {/* Global Walk-in Customer Modal */}
-      <WalkInModal open={walkInModalOpen} onClose={closeWalkInModal} />
+      {walkInOpen && <WalkInModal onClose={() => setWalkInOpen(false)} />}
     </div>
   );
 }

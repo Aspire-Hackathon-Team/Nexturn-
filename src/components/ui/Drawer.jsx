@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 export function Drawer({ open, onClose, title, subtitle, side = 'right', width = 'max-w-md', children, footer }) {
@@ -17,7 +18,8 @@ export function Drawer({ open, onClose, title, subtitle, side = 'right', width =
 
   if (!open) return null;
 
-  return (
+  // At the end of <body>, so an animated page cannot push it under the header.
+  return createPortal(
     <div
       className="fixed inset-0 z-[70] flex bg-slate-950/45 backdrop-blur-[3px] animate-fade-in"
       role="dialog"
@@ -52,6 +54,7 @@ export function Drawer({ open, onClose, title, subtitle, side = 'right', width =
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

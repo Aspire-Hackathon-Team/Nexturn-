@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { Modal } from './Modal';
 import { Button } from './Button';
 
+/** Waits for `onConfirm` (the server) before it closes. After an error it stays open. */
 export function ConfirmDialog({
   open,
   onClose,
@@ -11,6 +13,20 @@ export function ConfirmDialog({
   cancelLabel = 'Cancel',
   variant = 'danger',
 }) {
+  const [busy, setBusy] = useState(false);
+
+  const confirm = async () => {
+    setBusy(true);
+    try {
+      await onConfirm?.();
+      onClose?.();
+    } catch {
+      // The error message is shown by the query client.
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Modal
       open={open}
@@ -19,18 +35,8 @@ export function ConfirmDialog({
       size="sm"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
-            {cancelLabel}
-          </Button>
-          <Button
-            variant={variant}
-            onClick={() => {
-              onConfirm?.();
-              onClose?.();
-            }}
-          >
-            {confirmLabel}
-          </Button>
+          <Button variant="secondary" onClick={onClose}>{cancelLabel}</Button>
+          <Button variant={variant} loading={busy} onClick={confirm}>{confirmLabel}</Button>
         </>
       }
     >

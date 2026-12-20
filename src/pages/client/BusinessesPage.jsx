@@ -1,103 +1,74 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Search, SlidersHorizontal, X } from 'lucide-react';
-import { useNexTurn } from '../../context/NexTurnContext';
+import { useBusinesses, useCategories, useNeighborhoods } from '../../api/customer.ts';
 import { useDebounce } from '../../hooks/useDebounce';
-import { BUSINESS_CATEGORIES } from '../../utils/constants';
+import { PK_CITIES } from '../../utils/constants';
 import { BusinessCard } from '../../components/client/BusinessCard';
+import { QueryState } from '../../components/feedback/ApiFeedback';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { Pagination } from '../../components/ui/Pagination';
 import { Button } from '../../components/ui/Button';
 
+const PAGE_SIZE = 12;
+
+/** The filters live in the address, so a search can be shared and the back button works. */
 export function BusinessesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { state, getQueueSummary } = useNexTurn();
+  const get = (name) => searchParams.get(name) ?? '';
+  const category = get('category');
+  const page = Number(get('page')) || 1;
+  const sortBy = get('ordering') || 'rating';
 
-  const [query, setQuery] = useState(searchParams.get('q') || '');
-  const [category, setCategory] = useState(searchParams.get('category') || 'all');
-  const [city, setCity] = useState('all');
-  const [location, setLocation] = useState('all');
-  const [serviceQuery, setServiceQuery] = useState('all');
-  const [sortBy, setSortBy] = useState('rating');
+  const set = (changes) =>
+    setSearchParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        next.delete('page');
+        for (const [name, value] of Object.entries(changes)) {
+          if (value) next.set(name, value);
+          else next.delete(name);
+        }
+        return next;
+      },
+      { replace: true }
+    );
 
-  const debouncedQuery = useDebounce(query, 180);
-
+  const [query, setQuery] = useState(get('q'));
+  const search = useDebounce(query, 300);
   useEffect(() => {
-    const paramCat = searchParams.get('category');
-    if (paramCat) setCategory(paramCat);
-    const paramQ = searchParams.get('q');
-    if (paramQ !== null) setQuery(paramQ);
-  }, [searchParams]);
+    if (search.trim() !== get('q')) set({ q: search.trim() });
+    // Only typing should start a search.
+  }, [search]);
 
-  const cities = useMemo(
-    () => Array.from(new Set(state.businesses.map((b) => b.city))).sort(),
-    [state.businesses]
-  );
-
-  const locations = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          state.businesses
-            .filter((b) => city === 'all' || b.city === city)
-            .map((b) => b.location)
-        )
-      ).sort(),
-    [state.businesses, city]
-  );
-
-  const serviceCategories = useMemo(
-    () => Array.from(new Set(state.services.map((s) => s.category))).sort(),
-    [state.services]
-  );
-
-  const filtered = useMemo(() => {
-    const q = debouncedQuery.trim().toLowerCase();
-    return state.businesses
-      .filter((biz) => {
-        if (category !== 'all' && biz.category !== category) return false;
-        if (city !== 'all' && biz.city !== city) return false;
-        if (location !== 'all' && biz.location !== location) return false;
-        if (serviceQuery !== 'all') {
-          const hasSvc = state.services.some((s) => s.businessId === biz.id && s.category === serviceQuery && s.active);
-          if (!hasSvc) return false;
-        }
-        if (q) {
-          const bizServices = state.services
-            .filter((s) => s.businessId === biz.id)
-            .map((s) => s.name.toLowerCase())
-            .join(' ');
-          const haystack = `${biz.name} ${biz.subcategory} ${biz.location} ${biz.city} ${bizServices}`.toLowerCase();
-          if (!haystack.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        if (sortBy === 'wait') {
-          return getQueueSummary(a.id).nextWaitRange.min - getQueueSummary(b.id).nextWaitRange.min;
-        }
-        if (sortBy === 'name') return a.name.localeCompare(b.name);
-        return b.rating - a.rating;
-      });
-  }, [state.businesses, state.services, category, city, location, serviceQuery, debouncedQuery, sortBy, getQueueSummary]);
+  const categories = useCategories();
+  const areas = useNeighborhoods(category);
+  const serviceTypes = (categories.data ?? [])
+    .filter((item) => !category || item.slug === category)
+    .flatMap((item) => item.service_types);
+  const businesses = useBusinesses({
+    search: get('q'),
+    category,
+    city: get('city'),
+    neighborhood: get('area'),
+    service_type: get('service_type'),
+    ordering: sortBy,
+    page,
+    page_size: PAGE_SIZE,
+  });
 
   const resetFilters = () => {
     setQuery('');
-    setCategory('all');
-    setCity('all');
-    setLocation('all');
-    setServiceQuery('all');
-    setSortBy('rating');
     setSearchParams({});
   };
-
-  const hasActiveFilters = query || category !== 'all' || city !== 'all' || location !== 'all' || serviceQuery !== 'all';
+  const hasActiveFilters = ['q', 'category', 'city', 'area', 'service_type'].some(get);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
       <div className="mb-8">
         <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900">Explore businesses</h1>
         <p className="mt-2 text-sm sm:text-base text-slate-600">
-          Compare live PKT queue wait estimates, PKR pricing, and book open slots across clinics, hospitals, salons, and beauty parlours.
+          Compare live waiting times and book open slots at clinics, hospitals, salons and beauty parlours.
         </p>
       </div>
 
@@ -119,23 +90,23 @@ export function BusinessesPage() {
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
             <button
               type="button"
-              onClick={() => setCategory('all')}
+              onClick={() => set({ category: '', area: '', service_type: '' })}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-all ${
-                category === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                !category ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               All Categories
             </button>
-            {BUSINESS_CATEGORIES.map((cat) => (
+            {categories.data?.map((cat) => (
               <button
-                key={cat.id}
+                key={cat.slug}
                 type="button"
-                onClick={() => setCategory(cat.id)}
+                onClick={() => set({ category: cat.slug, area: '', service_type: '' })}
                 className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-all ${
-                  category === cat.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                  category === cat.slug ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {cat.label}
+                {cat.name}
               </button>
             ))}
           </div>
@@ -149,51 +120,48 @@ export function BusinessesPage() {
 
           <select
             aria-label="Filter by city"
-            value={city}
-            onChange={(e) => {
-              setCity(e.target.value);
-              setLocation('all');
-            }}
+            value={get('city')}
+            onChange={(e) => set({ city: e.target.value })}
             className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:border-slate-300 transition-colors"
           >
-            <option value="all">All cities</option>
-            {cities.map((c) => (
+            <option value="">All cities</option>
+            {PK_CITIES.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
           </select>
 
           <select
             aria-label="Filter by area"
-            value={location}
-            onChange={(e) => setLocation(e.target.value)}
+            value={get('area')}
+            onChange={(e) => set({ area: e.target.value })}
             className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:border-slate-300 transition-colors"
           >
-            <option value="all">All areas</option>
-            {locations.map((loc) => (
+            <option value="">All areas</option>
+            {areas.data?.map((loc) => (
               <option key={loc} value={loc}>{loc}</option>
             ))}
           </select>
 
           <select
             aria-label="Filter by service type"
-            value={serviceQuery}
-            onChange={(e) => setServiceQuery(e.target.value)}
+            value={get('service_type')}
+            onChange={(e) => set({ service_type: e.target.value })}
             className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:border-slate-300 transition-colors"
           >
-            <option value="all">All service types</option>
-            {serviceCategories.map((svcCat) => (
-              <option key={svcCat} value={svcCat}>{svcCat}</option>
+            <option value="">All service types</option>
+            {serviceTypes.map((type) => (
+              <option key={type.id} value={type.id}>{type.name}</option>
             ))}
           </select>
 
           <select
             aria-label="Sort businesses"
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value)}
+            onChange={(e) => set({ ordering: e.target.value })}
             className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 sm:ml-auto hover:border-slate-300 transition-colors"
           >
             <option value="rating">Sort: Highest rated</option>
-            <option value="wait">Sort: Shortest est. wait</option>
+            <option value="waiting">Sort: Fewest waiting</option>
             <option value="name">Sort: Name (A–Z)</option>
           </select>
 
@@ -210,25 +178,35 @@ export function BusinessesPage() {
         </div>
       </div>
 
-      <p className="text-xs font-medium text-slate-500 mb-5 tabular-nums">
-        Showing {filtered.length} {filtered.length === 1 ? 'business' : 'businesses'}
-      </p>
-
-      {filtered.length === 0 ? (
-        <div className="rounded-2xl bg-white border border-slate-200">
-          <EmptyState
-            title="No matching businesses found"
-            description="Try removing a neighborhood or service filter, or search with a broader keyword."
-            action={<Button variant="secondary" onClick={resetFilters}>Reset all filters</Button>}
-          />
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filtered.map((biz) => (
-            <BusinessCard key={biz.id} business={biz} />
-          ))}
-        </div>
-      )}
+      <QueryState query={businesses}>
+        {(data) =>
+          data.count === 0 ? (
+            <div className="rounded-2xl bg-white border border-slate-200">
+              <EmptyState
+                title="No matching businesses found"
+                description="Try removing a filter, or search with a broader word."
+                action={<Button variant="secondary" onClick={resetFilters}>Reset all filters</Button>}
+              />
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <p className="text-xs font-medium text-slate-500 tabular-nums">
+                {data.count} {data.count === 1 ? 'business' : 'businesses'}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                {data.results.map((business) => <BusinessCard key={business.slug} business={business} />)}
+              </div>
+              <Pagination
+                page={page}
+                totalPages={Math.ceil(data.count / PAGE_SIZE)}
+                totalItems={data.count}
+                pageSize={PAGE_SIZE}
+                onPageChange={(next) => { set({ page: String(next) }); window.scrollTo(0, 0); }}
+              />
+            </div>
+          )
+        }
+      </QueryState>
     </div>
   );
 }

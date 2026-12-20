@@ -1,21 +1,23 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search, ArrowRight, Stethoscope, Scissors, Clock, ShieldCheck, BellRing } from 'lucide-react';
-import { useNexTurn } from '../../context/NexTurnContext';
+import { Building2, Search, ArrowRight, Stethoscope, Scissors, Clock, ShieldCheck, BellRing } from 'lucide-react';
+import { useBusinesses, useCategories, useStats } from '../../api/customer.ts';
+import { QueryState } from '../../components/feedback/ApiFeedback';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { MediaImage } from '../../components/ui/MediaImage';
 import { BusinessCard } from '../../components/client/BusinessCard';
 import { Button } from '../../components/ui/Button';
+import heroImage from '../../assets/images/hero_nexturn_waiting_1797627549916.jpg';
+
+const CATEGORY_ICONS = { clinics: Stethoscope, salons: Scissors };
 
 export function HomePage() {
   const [query, setQuery] = useState('');
   const [tokenLookup, setTokenLookup] = useState('');
-  const { state, getQueueSummary } = useNexTurn();
   const navigate = useNavigate();
-
-  const featured = state.businesses.filter((b) => b.featured).slice(0, 4);
-  const clinicCount = state.businesses.filter((b) => b.category === 'clinics').length;
-  const salonCount = state.businesses.filter((b) => b.category === 'salons').length;
-  const totalWaiting = state.businesses.reduce((acc, b) => acc + getQueueSummary(b.id).waiting.length, 0);
+  const stats = useStats();
+  const categories = useCategories();
+  const featured = useBusinesses({ ordering: 'rating', page_size: 4 });
 
   const handleSearch = (e) => {
     e.preventDefault();
@@ -26,7 +28,7 @@ export function HomePage() {
   const handleTrackToken = (e) => {
     e.preventDefault();
     const cleaned = tokenLookup.trim().toUpperCase();
-    navigate(cleaned ? `/queue/${encodeURIComponent(cleaned)}` : '/queue/S-103');
+    navigate(cleaned ? `/queue/${encodeURIComponent(cleaned)}` : '/queue');
   };
 
   return (
@@ -47,7 +49,7 @@ export function HomePage() {
                 Your turn. Without the wait.
               </h1>
               <p className="mt-5 text-base sm:text-lg text-slate-600 leading-relaxed max-w-lg">
-                Book appointments at trusted clinics, hospitals, salons, and beauty parlours across Pakistan, receive a digital token, and follow your live wait in PKT before stepping out.
+                Book appointments at trusted clinics, hospitals, salons, and beauty parlours across Pakistan, receive a digital token, and follow your live wait before stepping out.
               </p>
 
               <form
@@ -74,22 +76,20 @@ export function HomePage() {
               </form>
 
               <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-500">
-                <span className="tabular-nums font-medium text-slate-700">
-                  {state.businesses.length} active locations
-                </span>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="tabular-nums">{totalWaiting} guests in live queues now</span>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <Link to="/queue/S-103" className="font-semibold text-[#1E3A8A] hover:underline underline-offset-4">
-                  Preview live token S-103
-                </Link>
+                {stats.data && (
+                  <>
+                    <span className="tabular-nums font-medium text-slate-700">{stats.data.active_locations} active locations</span>
+                    <span aria-hidden="true" className="text-slate-300">·</span>
+                    <span className="tabular-nums">{stats.data.guests_in_queue} guests in live queues now</span>
+                  </>
+                )}
               </div>
             </div>
 
             <div className="lg:col-span-6">
               <div className="h-full min-h-[290px] sm:min-h-[390px] rounded-2xl overflow-hidden bg-slate-100 border border-slate-200/80 shadow-[0_20px_50px_-24px_rgba(15,23,42,0.22)]">
                 <MediaImage
-                  src="/src/assets/images/hero_nexturn_waiting_1797627549916.jpg"
+                  src={heroImage}
                   alt="Serene modern appointment reception lounge with natural light and oak desk"
                   fallbackTitle="NexTurn Reception"
                   className="w-full h-full object-cover"
@@ -106,9 +106,7 @@ export function HomePage() {
           <div>
             <p className="text-sm font-semibold tracking-tight">Already have a queue token?</p>
             <p className="text-xs text-slate-300 mt-1">
-              Enter your token number (try <span className="font-mono text-white">S-103</span>,{' '}
-              <span className="font-mono text-white">S-104</span>, or{' '}
-              <span className="font-mono text-white">D-202</span>) to check your live spot.
+              Enter your token number to see today's queue position. For full details, open the link from your booking.
             </p>
           </div>
           <form onSubmit={handleTrackToken} className="flex items-center gap-2.5 w-full md:w-auto">
@@ -116,7 +114,7 @@ export function HomePage() {
               type="text"
               value={tokenLookup}
               onChange={(e) => setTokenLookup(e.target.value)}
-              placeholder="e.g. S-103"
+              placeholder="e.g. SC-12"
               aria-label="Queue token number"
               className="h-10 flex-1 md:w-44 rounded-xl bg-white/10 border border-white/20 px-3.5 text-sm font-mono text-white placeholder:text-slate-400 focus:border-white/60 focus:bg-white/14 outline-none transition-colors"
             />
@@ -145,43 +143,28 @@ export function HomePage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Link
-            to="/businesses?category=clinics"
-            className="group rounded-2xl bg-white border border-slate-200/90 p-7 sm:p-8 shadow-card-hover hover:border-[#1E3A8A]/40 flex flex-col sm:flex-row sm:items-center gap-5"
-          >
-            <div className="h-14 w-14 rounded-2xl bg-[#0F172A] text-white flex items-center justify-center shrink-0 shadow-sm transition-transform duration-200 group-hover:scale-105">
-              <Stethoscope className="h-6 w-6" aria-hidden="true" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-xs font-medium text-slate-500 tabular-nums">{clinicCount} locations available</p>
-              <h3 className="text-xl font-semibold text-slate-900 mt-0.5 group-hover:text-[#1E3A8A] transition-colors">
-                Doctors & Clinics
-              </h3>
-              <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-                Primary care clinics, hospital OPDs, dental practices, and dermatology across 8 Pakistani cities.
-              </p>
-            </div>
-            <ArrowRight className="h-5 w-5 text-slate-400 group-hover:text-[#1E3A8A] shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
-          </Link>
-
-          <Link
-            to="/businesses?category=salons"
-            className="group rounded-2xl bg-white border border-slate-200/90 p-7 sm:p-8 shadow-card-hover hover:border-[#1E3A8A]/40 flex flex-col sm:flex-row sm:items-center gap-5"
-          >
-            <div className="h-14 w-14 rounded-2xl bg-[#1E3A8A] text-white flex items-center justify-center shrink-0 shadow-sm transition-transform duration-200 group-hover:scale-105">
-              <Scissors className="h-6 w-6" aria-hidden="true" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-xs font-medium text-slate-500 tabular-nums">{salonCount} locations available</p>
-              <h3 className="text-xl font-semibold text-slate-900 mt-0.5 group-hover:text-[#1E3A8A] transition-colors">
-                Salons & Beauty
-              </h3>
-              <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-                Hair salons, bridal & beauty parlours, and grooming lounges where you arrive right as your chair opens.
-              </p>
-            </div>
-            <ArrowRight className="h-5 w-5 text-slate-400 group-hover:text-[#1E3A8A] shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
-          </Link>
+          {categories.data?.map((category, index) => {
+            const Icon = CATEGORY_ICONS[category.slug] ?? Building2;
+            return (
+              <Link
+                key={category.slug}
+                to={`/businesses?category=${category.slug}`}
+                className="group rounded-2xl bg-white border border-slate-200/90 p-7 sm:p-8 shadow-card-hover hover:border-[#1E3A8A]/40 flex flex-col sm:flex-row sm:items-center gap-5"
+              >
+                <div className={`h-14 w-14 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-sm transition-transform duration-200 group-hover:scale-105 ${index % 2 ? 'bg-[#1E3A8A]' : 'bg-[#0F172A]'}`}>
+                  <Icon className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-medium text-slate-500 tabular-nums">{category.business_count} {category.business_count === 1 ? 'location' : 'locations'} available</p>
+                  <h3 className="text-xl font-semibold text-slate-900 mt-0.5 group-hover:text-[#1E3A8A] transition-colors">{category.name}</h3>
+                  <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
+                    {category.service_types.slice(0, 5).map((type) => type.name).join(', ')}
+                  </p>
+                </div>
+                <ArrowRight className="h-5 w-5 text-slate-400 group-hover:text-[#1E3A8A] shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
+              </Link>
+            );
+          })}
         </div>
       </section>
 
@@ -190,7 +173,7 @@ export function HomePage() {
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 mb-9">
           <div>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-              Featured businesses
+              Top rated businesses
             </h2>
             <p className="mt-1.5 text-sm sm:text-base text-slate-600">
               Live queue counts and estimated wait ranges update directly from front-desk operations.
@@ -201,11 +184,17 @@ export function HomePage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {featured.map((business) => (
-            <BusinessCard key={business.id} business={business} />
-          ))}
-        </div>
+        <QueryState query={featured}>
+          {(data) =>
+            data.results.length === 0 ? (
+              <EmptyState title="No businesses yet" description="New businesses appear here as soon as they are approved." />
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                {data.results.map((business) => <BusinessCard key={business.slug} business={business} />)}
+              </div>
+            )
+          }
+        </QueryState>
       </section>
 
       {/* How it works */}
@@ -287,12 +276,12 @@ export function HomePage() {
               Run a clinic, hospital, or salon with daily queues?
             </h2>
             <p className="mt-2.5 text-sm sm:text-base text-slate-300 leading-relaxed">
-              Explore the full NexTurn Admin Console to call tokens, manage schedules, and test live updates synced directly with this customer portal.
+              Call tokens, manage schedules and staff, and let customers follow their turn from their phone.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <Button variant="secondary" size="lg" onClick={() => navigate('/admin')}>
-              Open Admin Console
+            <Button variant="secondary" size="lg" onClick={() => navigate('/register-business')}>
+              Register your business
             </Button>
             <Button variant="indigo" size="lg" onClick={() => navigate('/businesses')}>
               Book as Customer

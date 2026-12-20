@@ -1,35 +1,100 @@
-import { TIMEZONE, TIMEZONE_LABEL } from './constants';
+/**
+ * The API sends moments with their offset ("2027-01-04T05:00:00Z"). They are always shown in the
+ * time zone of the business, not of the visitor.
+ */
+const part = (value, timeZone, options, locale = 'en-US') =>
+  new Intl.DateTimeFormat(locale, { timeZone, ...options }).format(new Date(value));
 
-export function getTodayISO() {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
+/** The local date of a moment as YYYY-MM-DD. */
+export const dateIn = (value, timeZone) =>
+  part(value, timeZone, { year: 'numeric', month: '2-digit', day: '2-digit' }, 'en-CA');
+
+export const todayIn = (timeZone) => dateIn(Date.now(), timeZone);
+
+/** "PKT" for Pakistan, otherwise what the browser knows, such as "GMT+4". */
+export function zoneLabel(timeZone) {
+  if (timeZone === 'Asia/Karachi') return 'PKT';
+  return (
+    new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'short' })
+      .formatToParts(new Date())
+      .find((item) => item.type === 'timeZoneName')?.value ?? ''
+  );
 }
 
-export function getCurrentPKTTime24() {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: TIMEZONE,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(new Date());
-  const hh = parts.find((p) => p.type === 'hour')?.value || '00';
-  const mm = parts.find((p) => p.type === 'minute')?.value || '00';
-  return `${hh === '24' ? '00' : hh}:${mm}`;
+/** "3:30 PM" */
+export const formatTime = (value, timeZone) =>
+  value ? part(value, timeZone, { hour: 'numeric', minute: '2-digit' }) : '—';
+
+/** YYYY-MM-DD to DD-MM-YYYY */
+export const formatDate = (date) => (date ? date.split('-').reverse().join('-') : '—');
+
+export const weekdayOf = (date, style = 'short') =>
+  part(`${date}T12:00:00Z`, 'UTC', { weekday: style });
+
+/** "04-01-2027 · 3:30 PM PKT" */
+export const formatDateTime = (value, timeZone) =>
+  value
+    ? `${formatDate(dateIn(value, timeZone))} · ${formatTime(value, timeZone)} ${zoneLabel(timeZone)}`
+    : '—';
+
+/** When a visit takes place. Walk-ins have a date but no appointment time. */
+export const formatVisitTime = (visit, timeZone) =>
+  visit.starts_at ? formatDateTime(visit.starts_at, timeZone) : `${formatDate(visit.date)} · Walk-in`;
+
+export function formatMoney(amount, currency = 'PKR') {
+  if (amount === null || amount === undefined || amount === '') return 'Price on request';
+  const value = Number(amount);
+  const digits = value % 1 === 0 ? 0 : 2;
+  const number = new Intl.NumberFormat('en-PK', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+  return currency === 'PKR' ? `Rs. ${number}` : `${currency} ${number}`;
 }
 
-export function formatDateISO(date) {
-  const d = date instanceof Date ? date : new Date(date);
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(d);
+/** The API sends an estimate as { min_minutes, max_minutes }, or null when there is none. */
+export function formatWait(wait) {
+  if (!wait) return '—';
+  if (wait.max_minutes <= 0) return 'No wait';
+  if (wait.min_minutes >= 120) return `~${Math.round(wait.min_minutes / 60)} hours`;
+  if (wait.min_minutes === wait.max_minutes) return `~${wait.min_minutes} min`;
+  return `${wait.min_minutes}–${wait.max_minutes} min`;
 }
+
+export const minutesSince = (value) =>
+  value ? Math.max(0, Math.round((Date.now() - new Date(value)) / 60_000)) : 0;
+
+export function formatRelative(value) {
+  const minutes = minutesSince(value);
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return `${Math.floor(hours / 24)} d ago`;
+}
+
+/** Shifts of one professional as text: "Mon–Fri 9:00 AM – 5:00 PM" */
+export function formatShifts(shifts = []) {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const groups = new Map();
+  for (const { weekday, starts_at, ends_at } of shifts) {
+    const hours = `${formatTime12h(starts_at)} – ${formatTime12h(ends_at)}`;
+    groups.set(hours, [...(groups.get(hours) ?? []), weekday]);
+  }
+  return [...groups]
+    .map(([hours, list]) => {
+      const sorted = [...list].sort();
+      const inRow = sorted.length > 2 && sorted.at(-1) - sorted[0] === sorted.length - 1;
+      const label = inRow
+        ? `${days[sorted[0]]}–${days[sorted.at(-1)]}`
+        : sorted.map((day) => days[day]).join(', ');
+      return `${label} ${hours}`;
+    })
+    .join('; ');
+}
+
+/** The page of this website behind a full tracking link from the API. */
+export const trackingPath = (url) => new URL(url).pathname;
 
 export function addDaysISO(baseISO, offset) {
   const [y, m, d] = baseISO.split('-').map(Number);
@@ -40,40 +105,6 @@ export function addDaysISO(baseISO, offset) {
   return `${year}-${month}-${day}`;
 }
 
-/**
- * Displays dates strictly in DD-MM-YYYY format.
- * Pass { weekday: true } for optional weekday prefix (e.g. "Sat, 19-12-2026").
- */
-export function formatDisplayDate(isoDate, options = {}) {
-  if (!isoDate) return '—';
-  const match = String(isoDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (match) {
-    const [, y, m, d] = match;
-    const base = `${d}-${m}-${y}`;
-    if (options.weekday) {
-      const date = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d), 12, 0, 0));
-      const wd = new Intl.DateTimeFormat('en-GB', {
-        timeZone: TIMEZONE,
-        weekday: typeof options.weekday === 'string' ? options.weekday : 'short',
-      }).format(date);
-      return `${wd}, ${base}`;
-    }
-    return base;
-  }
-  const parsed = new Date(isoDate);
-  if (Number.isNaN(parsed.getTime())) return String(isoDate);
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: TIMEZONE,
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  }).formatToParts(parsed);
-  const day = parts.find((p) => p.type === 'day')?.value || '01';
-  const month = parts.find((p) => p.type === 'month')?.value || '01';
-  const year = parts.find((p) => p.type === 'year')?.value || '2026';
-  return `${day}-${month}-${year}`;
-}
-
 export function formatDayMonth(isoDate) {
   if (!isoDate) return '—';
   const match = String(isoDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -81,17 +112,6 @@ export function formatDayMonth(isoDate) {
     return `${match[3]}-${match[2]}`;
   }
   return String(isoDate);
-}
-
-export function formatWeekdayShort(isoDate) {
-  if (!isoDate) return '—';
-  const match = String(isoDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return '—';
-  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0));
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: TIMEZONE,
-    weekday: 'short',
-  }).format(date);
 }
 
 export function formatTime12h(time24) {
@@ -107,85 +127,12 @@ export function formatTime12h(time24) {
   return `${h}:${m} ${suffix}`;
 }
 
-export function formatShift12h(shift) {
-  if (!shift) return '—';
-  const match = String(shift).match(/^(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})$/);
-  if (match) {
-    return `${formatTime12h(match[1])} – ${formatTime12h(match[2])}`;
-  }
-  return String(shift);
-}
-
-/**
- * Parses either 24h ("09:00 – 17:00") or 12h ("9:00 AM – 5:00 PM") shift strings
- * into [startMinutes, endMinutes] for slot generation.
- */
-export function parseShiftRangeMinutes(shift) {
-  if (!shift) return null;
-  const parts = String(shift).split(/\s*[–-]\s*/);
-  if (parts.length !== 2) return null;
-  const start = parseAnyTimeToMinutes(parts[0]);
-  const end = parseAnyTimeToMinutes(parts[1]);
-  if (start === null || end === null) return null;
-  return [start, end];
-}
-
-function parseAnyTimeToMinutes(raw) {
-  const s = String(raw || '').trim();
-  const ampmMatch = s.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-  if (ampmMatch) {
-    let h = Number(ampmMatch[1]);
-    const m = Number(ampmMatch[2]);
-    const suffix = ampmMatch[3].toUpperCase();
-    if (suffix === 'PM' && h < 12) h += 12;
-    if (suffix === 'AM' && h === 12) h = 0;
-    return h * 60 + m;
-  }
-  const match24 = s.match(/^(\d{1,2}):(\d{2})$/);
-  if (match24) {
-    return Number(match24[1]) * 60 + Number(match24[2]);
-  }
-  return null;
-}
-
-/**
- * Formats currency in Pakistani Rupees (PKR), e.g., Rs. 1,500
- */
-export function formatCurrency(amount) {
-  const value = Number(amount || 0);
-  const formatted = new Intl.NumberFormat('en-PK', {
-    minimumFractionDigits: value % 1 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  }).format(value);
-  return `Rs. ${formatted}`;
-}
-
 export function formatDuration(minutes) {
   const mins = Number(minutes || 0);
   if (mins < 60) return `${mins} min`;
   const h = Math.floor(mins / 60);
   const rem = mins % 60;
   return rem === 0 ? `${h} hr` : `${h} hr ${rem} min`;
-}
-
-export function formatTimestampTime(isoString, includeZone = false) {
-  if (!isoString) return '—';
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return '—';
-  const timeStr = new Intl.DateTimeFormat('en-US', {
-    timeZone: TIMEZONE,
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
-  }).format(date);
-  return includeZone ? `${timeStr} ${TIMEZONE_LABEL}` : timeStr;
-}
-
-export function formatTimestampDateTime(isoString) {
-  if (!isoString) return '—';
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return '—';
-  return `${formatDisplayDate(isoString)}, ${formatTimestampTime(isoString, true)}`;
 }
 
 /**
@@ -248,87 +195,6 @@ export function getTelUrl(phone) {
   return cleaned ? `tel:${cleaned}` : '';
 }
 
-export function formatRelativeMinutes(isoString, nowMs = Date.now()) {
-  if (!isoString) return '—';
-  const diffMs = Math.max(0, nowMs - new Date(isoString).getTime());
-  const mins = Math.floor(diffMs / 60000);
-  if (mins < 1) return 'Just now';
-  if (mins === 1) return '1 min ago';
-  if (mins < 60) return `${mins} min ago`;
-  const hours = Math.floor(mins / 60);
-  return `${hours}h ${mins % 60}m ago`;
-}
-
-export function getMinutesWaiting(joinedAtISO, nowMs = Date.now()) {
-  if (!joinedAtISO) return 0;
-  const diffMs = Math.max(0, nowMs - new Date(joinedAtISO).getTime());
-  return Math.max(0, Math.round(diffMs / 60000));
-}
-
-export function formatWaitRange(minMins, maxMins) {
-  if (maxMins <= 0) return 'Up next';
-  if (minMins === maxMins) return `~${minMins} min`;
-  return `${minMins}–${maxMins} min`;
-}
-
-export function timeToMinutes(time24) {
-  const [h, m] = time24.split(':').map(Number);
-  return h * 60 + m;
-}
-
-export function minutesToTime(totalMinutes) {
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-}
-
-export function getDayKeyFromISO(isoDate) {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
-  const wd = new Intl.DateTimeFormat('en-US', {
-    timeZone: TIMEZONE,
-    weekday: 'long',
-  })
-    .format(date)
-    .toLowerCase();
-  return wd;
-}
-
-export function generateId(prefix = 'id') {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-}
-
-export function generateBookingRef(prefix = 'NXT') {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  for (let i = 0; i < 6; i += 1) {
-    code += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return `${prefix}-${code}`;
-}
-
-export function exportRowsToCSV(filename, columns, rows) {
-  const escape = (val) => {
-    const str = String(val ?? '');
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
-  const header = columns.map((c) => escape(c.label)).join(',');
-  const lines = rows.map((row) => columns.map((c) => escape(c.value(row))).join(','));
-  const csv = [header, ...lines].join('\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
-
 export function getInitials(name = '') {
   return name
     .trim()
@@ -337,3 +203,9 @@ export function getInitials(name = '') {
     .map((part) => part[0]?.toUpperCase() || '')
     .join('');
 }
+
+/** Figures in reports are null when there is nothing to measure. */
+export const formatMinutes = (minutes) => (minutes === null || minutes === undefined ? '—' : `${Math.round(minutes)} min`);
+
+/** 14 becomes "2 PM" */
+export const formatHour = (hour) => `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`;
