@@ -44,4 +44,4 @@ src/
 
 ## Put it online (free)
 
-Cloudflare Pages: build command `npm run build`, output folder `dist`, variable `VITE_API_URL=https://<api>.onrender.com/api/v1`. The full guide is `docs/DEPLOYMENT.md` in the API repository.
+Cloudflare Workers (static files, see `wrangler.jsonc`): build command `npm run build`, deploy command `npx wrangler deploy`, **build** variable `VITE_API_URL=https://<api>.onrender.com/api/v1`. The full guide is `docs/DEPLOYMENT.md` in the API repository.
