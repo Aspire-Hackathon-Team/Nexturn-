@@ -1,6 +1,6 @@
 /** Suggestions for the city filter and forms. Any other city can be typed in forms. */
 export const PK_CITIES = [
-  'Karachi', 'Lahore', 'Islamabad', 'Rawalpindi', 'Multan', 'Faisalabad', 'Peshawar', 'Quetta',
+  'Karachi', 'Lahore', 'Islamabad', 'Rawalpindi', 'Multan', 'Faisalabad', 'Peshawar', 'Quetta', 'Abbottabad',
 ];
 
 export const PK_PHONE_HINT = 'PK mobile: +92 300 1234567 or 0300-1234567';

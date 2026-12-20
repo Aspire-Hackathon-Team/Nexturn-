@@ -4,12 +4,13 @@ import { Menu, X } from 'lucide-react';
 import { BrandMark } from '../components/ui/BrandMark';
 import { Button } from '../components/ui/Button';
 import { useAuth } from '../api/auth.ts';
-import { useInbox } from '../api/customer.ts';
+import { useCategories, useInbox } from '../api/customer.ts';
 
 export function ClientLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { user, memberships } = useAuth();
   const unread = useInbox({ page_size: 1 }).data?.unread_count ?? 0;
+  const categories = useCategories();
   const navigate = useNavigate();
 
   const navLinks = [
@@ -106,7 +107,7 @@ export function ClientLayout() {
             <div className="space-y-3.5">
               <BrandMark />
               <p className="text-sm text-slate-600 max-w-xs leading-relaxed">
-                Your Turn. Without the Wait. Smart booking and real-time queue transparency for clinics, hospitals, salons, and beauty parlours across Pakistan.
+                Your Turn. Without the Wait. Smart booking and real-time queue transparency for clinics, hospitals, salons, spas, and service centers across Pakistan.
               </p>
             </div>
 
@@ -114,8 +115,11 @@ export function ClientLayout() {
               <h3 className="text-xs font-semibold text-slate-900 tracking-[0.02em] mb-3.5">Customer Portal</h3>
               <ul className="space-y-2.5 text-sm text-slate-600">
                 <li><Link to="/businesses" className="hover:text-[#0F172A] transition-colors">Explore Businesses</Link></li>
-                <li><Link to="/businesses?category=clinics" className="hover:text-[#0F172A] transition-colors">Doctors & Clinics</Link></li>
-                <li><Link to="/businesses?category=salons" className="hover:text-[#0F172A] transition-colors">Salons & Beauty</Link></li>
+                {categories.data?.slice(0, 6).map((category) => (
+                  <li key={category.slug}>
+                    <Link to={`/businesses?category=${category.slug}`} className="hover:text-[#0F172A] transition-colors">{category.name}</Link>
+                  </li>
+                ))}
                 <li><Link to="/my-bookings" className="hover:text-[#0F172A] transition-colors">My Bookings</Link></li>
               </ul>
             </div>

@@ -68,14 +68,14 @@ export function BusinessesPage() {
       <div className="mb-8">
         <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900">Explore businesses</h1>
         <p className="mt-2 text-sm sm:text-base text-slate-600">
-          Compare live waiting times and book open slots at clinics, hospitals, salons and beauty parlours.
+          Compare live waiting times and book open slots at clinics, hospitals, salons, spas, repair centers and more.
         </p>
       </div>
 
       {/* Category Segmented Bar + Filters */}
       <div className="rounded-2xl bg-white border border-slate-200/90 p-4 sm:p-5 mb-8 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-          <div className="relative flex-1">
+        <div className="flex flex-col gap-3">
+          <div className="relative">
             <Search className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
