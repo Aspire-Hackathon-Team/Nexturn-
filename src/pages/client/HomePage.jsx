@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Building2, Search, ArrowRight, Stethoscope, Scissors, Clock, ShieldCheck, BellRing } from 'lucide-react';
+import { Building2, Search, ArrowRight, Stethoscope, Scissors, Hospital, Flower2, Wrench, PawPrint, Clock, ShieldCheck, BellRing } from 'lucide-react';
 import { useBusinesses, useCategories, useStats } from '../../api/customer.ts';
 import { QueryState } from '../../components/feedback/ApiFeedback';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -9,7 +9,15 @@ import { BusinessCard } from '../../components/client/BusinessCard';
 import { Button } from '../../components/ui/Button';
 import heroImage from '../../assets/images/hero_nexturn_waiting_1797627549916.jpg';
 
-const CATEGORY_ICONS = { clinics: Stethoscope, salons: Scissors };
+// A category added later in the Super Admin panel gets the building icon.
+const CATEGORY_ICONS = {
+  clinics: Stethoscope,
+  salons: Scissors,
+  hospitals: Hospital,
+  wellness: Flower2,
+  repairs: Wrench,
+  pets: PawPrint,
+};
 
 export function HomePage() {
   const [query, setQuery] = useState('');
@@ -17,7 +25,7 @@ export function HomePage() {
   const navigate = useNavigate();
   const stats = useStats();
   const categories = useCategories();
-  const featured = useBusinesses({ ordering: 'rating', page_size: 4 });
+  const featured = useBusinesses({ ordering: 'rating', page_size: 8 });
 
   const handleSearch = (e) => {
     e.preventDefault();
@@ -49,7 +57,7 @@ export function HomePage() {
                 Your turn. Without the wait.
               </h1>
               <p className="mt-5 text-base sm:text-lg text-slate-600 leading-relaxed max-w-lg">
-                Book appointments at trusted clinics, hospitals, salons, and beauty parlours across Pakistan, receive a digital token, and follow your live wait before stepping out.
+                Book appointments at trusted clinics, hospitals, salons, spas, and service centers across Pakistan, receive a digital token, and follow your live wait before stepping out.
               </p>
 
               <form
@@ -134,7 +142,7 @@ export function HomePage() {
               Browse by category
             </h2>
             <p className="mt-1.5 text-sm sm:text-base text-slate-600">
-              Book verified slots across healthcare practices and modern beauty studios.
+              Book verified slots for health, beauty, repairs and more.
             </p>
           </div>
           <Link to="/businesses" className="text-sm font-semibold text-[#1E3A8A] hover:underline underline-offset-4 whitespace-nowrap">
@@ -142,14 +150,14 @@ export function HomePage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {categories.data?.map((category, index) => {
             const Icon = CATEGORY_ICONS[category.slug] ?? Building2;
             return (
               <Link
                 key={category.slug}
                 to={`/businesses?category=${category.slug}`}
-                className="group rounded-2xl bg-white border border-slate-200/90 p-7 sm:p-8 shadow-card-hover hover:border-[#1E3A8A]/40 flex flex-col sm:flex-row sm:items-center gap-5"
+                className="group rounded-2xl bg-white border border-slate-200/90 p-6 shadow-card-hover hover:border-[#1E3A8A]/40 flex items-center gap-5"
               >
                 <div className={`h-14 w-14 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-sm transition-transform duration-200 group-hover:scale-105 ${index % 2 ? 'bg-[#1E3A8A]' : 'bg-[#0F172A]'}`}>
                   <Icon className="h-6 w-6" aria-hidden="true" />
@@ -158,7 +166,7 @@ export function HomePage() {
                   <p className="text-xs font-medium text-slate-500 tabular-nums">{category.business_count} {category.business_count === 1 ? 'location' : 'locations'} available</p>
                   <h3 className="text-xl font-semibold text-slate-900 mt-0.5 group-hover:text-[#1E3A8A] transition-colors">{category.name}</h3>
                   <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-                    {category.service_types.slice(0, 5).map((type) => type.name).join(', ')}
+                    {category.service_types.slice(0, 4).map((type) => type.name).join(', ')}
                   </p>
                 </div>
                 <ArrowRight className="h-5 w-5 text-slate-400 group-hover:text-[#1E3A8A] shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
